@@ -1,7 +1,7 @@
 """Baseline ML model for RoBac-Eval.
 
-Demonstrates downstream discipline classification on exercise prompts
-using a TF-IDF vectorizer and LinearSVC classifier, with stratified
+Demonstrates downstream discipline classification on exercise prompts using
+word + character n-gram TF-IDF and Multinomial Naive Bayes, with stratified
 cross-validation, accent normalization, and out-of-domain detection.
 """
 
@@ -17,8 +17,8 @@ import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import classification_report
 from sklearn.model_selection import StratifiedKFold, cross_val_predict, cross_val_score
-from sklearn.pipeline import Pipeline, make_pipeline
-from sklearn.svm import LinearSVC
+from sklearn.naive_bayes import MultinomialNB
+from sklearn.pipeline import FeatureUnion, Pipeline
 
 from src.models import load_jsonl
 
@@ -27,9 +27,34 @@ logger = logging.getLogger("RoBac.Baseline")
 
 
 def _build_pipeline() -> Pipeline:
-    return make_pipeline(
-        TfidfVectorizer(strip_accents="unicode", ngram_range=(1, 2), sublinear_tf=True),
-        LinearSVC(class_weight="balanced", fit_intercept=False),
+    features = FeatureUnion(
+        [
+            (
+                "word",
+                TfidfVectorizer(
+                    strip_accents="unicode",
+                    ngram_range=(1, 2),
+                    sublinear_tf=True,
+                    token_pattern=r"(?u)\b\w[\w+]*\b",
+                ),
+            ),
+            (
+                "char",
+                TfidfVectorizer(
+                    strip_accents="unicode",
+                    analyzer="char_wb",
+                    ngram_range=(3, 5),
+                    sublinear_tf=True,
+                    min_df=2,
+                ),
+            ),
+        ]
+    )
+    return Pipeline(
+        [
+            ("features", features),
+            ("clf", MultinomialNB(alpha=0.1)),
+        ]
     )
 
 
@@ -109,18 +134,27 @@ def evaluate_baseline(
     return splits, report
 
 
-def predict_prompt(clf: Pipeline, prompt: str) -> str:
-    """Predict discipline with out-of-domain vocabulary and margin check."""
+def predict_prompt_with_confidence(
+    clf: Pipeline, prompt: str, threshold: float = 0.50
+) -> tuple[str, float]:
+    """Predict discipline and probability confidence with out-of-domain checks."""
     if not prompt.strip():
-        return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)"
-    vec = clf.named_steps["tfidfvectorizer"].transform([prompt])
-    if vec.nnz == 0:
-        return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)"
-    scores = clf.decision_function([prompt])
-    max_score = float(np.max(scores))
-    if max_score < -0.5 or (vec.nnz <= 4 and max_score < 0.0):
-        return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)"
-    return str(clf.predict([prompt])[0])
+        return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)", 0.0
+    word_vec = clf.named_steps["features"].transformer_list[0][1].transform([prompt])
+    if word_vec.nnz == 0:
+        return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)", 0.0
+    probs = clf.predict_proba([prompt])[0]
+    best_idx = int(np.argmax(probs))
+    confidence = float(probs[best_idx])
+    if confidence < threshold:
+        return "Incert / Out-of-Domain (Încredere prea scăzută)", confidence
+    return str(clf.classes_[best_idx]), confidence
+
+
+def predict_prompt(clf: Pipeline, prompt: str, threshold: float = 0.50) -> str:
+    """Predict discipline with out-of-domain vocabulary and confidence checks."""
+    label, _ = predict_prompt_with_confidence(clf, prompt, threshold=threshold)
+    return label
 
 
 def main() -> None:
