@@ -87,8 +87,8 @@ class TestBacItemModel(unittest.TestCase):
     def test_invalid_year_out_of_bounds(self) -> None:
         with self.assertRaises(ValidationError):
             BacItem(
-                id="bac_1990_iunie_matematica_mate_info_s1_ex1",
-                an=1990,
+                id="bac_1800_iunie_matematica_mate_info_s1_ex1",
+                an=1800,
                 sesiune="iunie-iulie",
                 materie="Matematica",
                 profil="mate-info",

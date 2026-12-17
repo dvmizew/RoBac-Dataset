@@ -39,6 +39,8 @@ dist/
 .env.*
 !.env.example
 
+robac_full.jsonl
+
 GEMINI.md
 AGENTS.md
 SKILLS.md

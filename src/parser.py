@@ -68,10 +68,40 @@ def clean_institutional_noise(text: str) -> str:
     return re.sub(r"\n\s*\n\s*\n+", "\n\n", cleaned).strip()
 
 
+_OCR_ENGINE: object | None = None
+
+
+def _get_ocr_engine() -> object | None:
+    """Lazy-load RapidOCR engine for scanned historical PDFs."""
+    global _OCR_ENGINE
+    if _OCR_ENGINE is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+
+            _OCR_ENGINE = RapidOCR()
+        except ImportError:
+            logger.warning("rapidocr_onnxruntime not installed; skipping OCR fallback.")
+            return None
+    return _OCR_ENGINE
+
+
 def extract_pdf_text(pdf_path: Path) -> str:
-    """Extract raw text from PDF using PyMuPDF and strip noise."""
+    """Extract raw text from PDF using PyMuPDF, with RapidOCR fallback for scans."""
     doc = pymupdf.open(pdf_path)
     text = "\n".join(str(doc[i].get_text("text")) for i in range(len(doc)))
+
+    if len(text.strip()) < 40 and len(doc) <= 5:
+        ocr = _get_ocr_engine()
+        if ocr is not None:
+            ocr_pages: list[str] = []
+            for i in range(len(doc)):
+                pix = doc[i].get_pixmap(dpi=200)
+                res, _ = ocr(pix.tobytes("png"))  # type: ignore[operator]
+                if res:
+                    ocr_pages.append("\n".join(str(line[1]) for line in res))
+            if ocr_pages:
+                text = "\n".join(ocr_pages)
+
     doc.close()
     return clean_institutional_noise(text)
 
@@ -85,14 +115,40 @@ def infer_metadata(var_path: Path) -> dict[str, str | int]:
     if var_path.parent.name.isdigit():
         year = int(var_path.parent.name)
     else:
-        ym = re.search(r"\b(20\d\d)\b", name_low)
+        ym = re.search(r"(?<!\d)(18\d\d|19\d\d|20\d\d)(?!\d)", name_low)
         if ym:
             year = int(ym.group(1))
 
-    if "matematica" in name_low or "e_c_" in name_low:
+    if "matematica" in name_low or "mate_" in name_low:
         materie = "Matematica"
-    elif "informatica" in name_low or "e_d_" in name_low:
+    elif "istorie" in name_low:
+        materie = "Istorie"
+    elif "informatica" in name_low:
         materie = "Informatica"
+    elif "fizica" in name_low:
+        materie = "Fizica"
+    elif "chimie" in name_low:
+        materie = "Chimie"
+    elif "anat_fiz" in name_low or "bio_veg" in name_low or "biologie" in name_low:
+        materie = "Biologie"
+    elif "geografie" in name_low:
+        materie = "Geografie"
+    elif "logica" in name_low:
+        materie = "Logica"
+    elif "psihologie" in name_low:
+        materie = "Psihologie"
+    elif "economie" in name_low:
+        materie = "Economie"
+    elif "sociologie" in name_low:
+        materie = "Sociologie"
+    elif "filosofie" in name_low or "filozofie" in name_low:
+        materie = "Filosofie"
+    elif "engleza" in name_low:
+        materie = "Limba engleza"
+    elif "franceza" in name_low:
+        materie = "Limba franceza"
+    elif "germana" in name_low:
+        materie = "Limba germana"
     elif "romana" in name_low or "llr" in name_low or "e_a_" in name_low:
         materie = "Limba si literatura romana"
     else:
@@ -102,17 +158,25 @@ def infer_metadata(var_path: Path) -> dict[str, str | int]:
         profil = "mate-info"
     elif "tehn" in name_low:
         profil = "tehnologic"
-    elif "stiinte" in name_low or "sn" in name_low:
+    elif "stiinte" in name_low or "st-nat" in name_low or "_sn_" in name_low:
         profil = "stiinte-ale-naturii"
+    elif "pedagogic" in name_low:
+        profil = "pedagogic"
+    elif "uman" in name_low:
+        profil = "umanist"
+    elif "vocational" in name_low:
+        profil = "vocational"
     elif "real" in name_low:
         profil = "real"
     else:
-        profil = "mate-info"
+        profil = "real"
 
     if "simulare" in path_low:
         sesiune = "simulare"
-    elif "modele" in path_low or ("var_01" in name_low and year >= 2025):
+    elif "model" in path_low or ("var_01" in name_low and year >= 2025 and "iunie" not in name_low and "august" not in name_low):
         sesiune = "modele"
+    elif "antrenament" in path_low:
+        sesiune = "antrenament"
     elif "special" in path_low:
         sesiune = "sesiunea-speciala"
     elif "toamna" in path_low or "august" in path_low:
@@ -120,12 +184,39 @@ def infer_metadata(var_path: Path) -> dict[str, str | int]:
     else:
         sesiune = "iunie-iulie"
 
+    # Preserve distinct sub-session tags (e.g. test_1, test_2, antrenament_intensiv)
+    sub_ses = re.match(r"20\d\d_([a-z0-9_]+?)_(?:biologie|chimie|economie|filosofie|fizica|geografie|informatica|istorie|limbi|logica|matematica|psihologie|romana|sociologie)", name_low)
+    if sub_ses:
+        raw_ses = sub_ses.group(1).replace("_", "-")
+        if raw_ses not in {"iunie-iulie", "august-septembrie", "simulare", "model", "speciala", "sesiunea-speciala"}:
+            sesiune = raw_ses
+
+    # Prefer directory profile when organized as data/raw/<Materie>/<Profil>/file.pdf
+    parent_prof = var_path.parent.name.lower()
+    if parent_prof in {
+        "mate-info",
+        "stiinte-ale-naturii",
+        "tehnologic",
+        "pedagogic",
+        "real",
+        "umanist",
+        "vocational",
+        "teoretic",
+        "organica",
+        "anorganica",
+        "anatomie",
+        "vegetala-si-animala",
+        "general",
+        "istoric",
+    }:
+        profil = parent_prof
+
     return {"an": year, "sesiune": sesiune, "materie": materie, "profil": profil}
 
 
-def discover_exam_pairs(raw_dir: Path) -> list[tuple[Path, Path]]:
+def discover_exam_pairs(raw_dir: Path) -> list[tuple[Path, Path | None]]:
     """Recursively scan raw_dir for matching statement and rubric PDF pairs."""
-    pairs: list[tuple[Path, Path]] = []
+    pairs: list[tuple[Path, Path | None]] = []
     statement_candidates = sorted(raw_dir.rglob("*_var_*.pdf"))
 
     for var_f in statement_candidates:
@@ -146,6 +237,8 @@ def discover_exam_pairs(raw_dir: Path) -> list[tuple[Path, Path]]:
 
         if match:
             pairs.append((var_f, match))
+        elif var_f.parent.name.lower() == "istoric":
+            pairs.append((var_f, None))
         else:
             logger.warning("No rubric pair found for %s", var_f.relative_to(raw_dir))
 
@@ -383,19 +476,145 @@ def parse_romana(
     return items
 
 
-def parse_exam_pair(subiect_pdf: Path, barem_pdf: Path) -> list[BacItem]:
+SECTION_PATTERNS: list[tuple[str, str, str]] = [
+    (
+        "Subiectul I",
+        "s1",
+        r"SUBIECTUL\s+I\b.*?\n(.*?)(?=SUBIECTUL\s+(?:al\s+)?II|\Z)",
+    ),
+    (
+        "Subiectul II",
+        "s2",
+        r"SUBIECTUL\s+(?:al\s+)?II(?:-lea)?\b.*?\n(.*?)(?=SUBIECTUL\s+(?:al\s+)?III|\Z)",
+    ),
+    (
+        "Subiectul III",
+        "s3",
+        r"SUBIECTUL\s+(?:al\s+)?III(?:-lea)?\b.*?\n(.*?)\Z",
+    ),
+]
+
+
+def parse_generic_discipline(
+    var_text: str, bar_text: str, meta: dict[str, str | int]
+) -> list[BacItem]:
+    """Parse any standard CNPEE Baccalaureate discipline (3-section, A-D physics, or full paper)."""
+    items: list[BacItem] = []
+    an = int(meta["an"])
+    sesiune = str(meta["sesiune"])
+    materie = str(meta["materie"])
+    profil = str(meta["profil"])
+    ses_slug = sesiune.split("-")[0]
+    mat_slug = re.sub(r"[^a-z0-9]+", "_", materie.lower()).strip("_")
+
+    for sec_label, sec_slug, pat in SECTION_PATTERNS:
+        vm = re.search(pat, var_text, re.DOTALL | re.IGNORECASE)
+        bm = re.search(pat, bar_text, re.DOTALL | re.IGNORECASE)
+        if not vm:
+            continue
+        cerinta = vm.group(1).strip()
+        if len(cerinta) < 20:
+            continue
+        barem = (
+            bm.group(1).strip()
+            if bm and bm.group(1).strip()
+            else "Barem oficial conform ghidului CNPEE."
+        )
+        item_id = f"bac_{an}_{ses_slug}_{mat_slug}_{profil}_{sec_slug}".lower()
+        items.append(
+            BacItem(
+                id=item_id,
+                an=an,
+                sesiune=sesiune,
+                materie=materie,
+                profil=profil,
+                sectiune=sec_label,
+                numar_cerinta=sec_slug.upper(),
+                context_suport=None,
+                cerinta_text=cerinta,
+                barem_text=barem,
+                puncte=30.0,
+                topic_curricular=f"{materie} - {sec_label}",
+            )
+        )
+
+    if not items:
+        # Try Physics A/B/C/D areas (each 15p or 30p)
+        area_pat = re.compile(
+            r"(?m)^([A-D])\.\s+([A-ZĂÂÎȘȚ][^\n]{3,})\n(.*?)(?=\n[A-D]\.\s+[A-ZĂÂÎȘȚ]|\Z)",
+            re.DOTALL,
+        )
+        v_areas = list(area_pat.finditer(var_text))
+        b_areas = {m.group(1): m.group(3).strip() for m in area_pat.finditer(bar_text)}
+        for m in v_areas:
+            letter, title, body = m.group(1), m.group(2).strip(), m.group(3).strip()
+            if len(body) < 20:
+                continue
+            item_id = f"bac_{an}_{ses_slug}_{mat_slug}_{profil}_area_{letter}".lower()
+            barem_val = (
+                b_areas.get(letter, "").strip()
+                or "Barem oficial conform ghidului CNPEE."
+            )
+            items.append(
+                BacItem(
+                    id=item_id,
+                    an=an,
+                    sesiune=sesiune,
+                    materie=materie,
+                    profil=profil,
+                    sectiune=f"Subiectul {letter}",
+                    numar_cerinta=letter,
+                    context_suport=None,
+                    cerinta_text=f"{title}\n{body}",
+                    barem_text=barem_val,
+                    puncte=15.0,
+                    topic_curricular=f"{materie} - {title[:60]}",
+                )
+            )
+
+    if not items and len(var_text.strip()) >= 50:
+        item_id = f"bac_{an}_{ses_slug}_{mat_slug}_{profil}_full".lower()
+        items.append(
+            BacItem(
+                id=item_id,
+                an=an,
+                sesiune=sesiune,
+                materie=materie,
+                profil=profil,
+                sectiune="Subiectul I",
+                numar_cerinta="full",
+                context_suport=None,
+                cerinta_text=var_text.strip(),
+                barem_text=bar_text.strip() or "Barem oficial conform ghidului CNPEE.",
+                puncte=90.0,
+                topic_curricular=f"{materie} - Subiect complet",
+            )
+        )
+
+    return items
+
+
+def parse_exam_pair(subiect_pdf: Path, barem_pdf: Path | None) -> list[BacItem]:
     """Route a discovered PDF pair to the corresponding discipline parser."""
     meta = infer_metadata(subiect_pdf)
     var_text = extract_pdf_text(subiect_pdf)
-    bar_text = extract_pdf_text(barem_pdf)
+    bar_text = (
+        extract_pdf_text(barem_pdf)
+        if barem_pdf is not None
+        else "Arhiva istorica (fara barem digital oficial)."
+    )
 
     materie = meta["materie"]
+    if str(meta["profil"]) == "istoric":
+        return parse_generic_discipline(var_text, bar_text, meta)
     if materie == "Matematica":
         return parse_matematica(var_text, bar_text, meta)
     if materie == "Informatica":
         return parse_informatica(var_text, bar_text, meta)
     if materie == "Limba si literatura romana":
         return parse_romana(var_text, bar_text, meta)
+    if materie != "General":
+        return parse_generic_discipline(var_text, bar_text, meta)
 
     logger.warning("Discipline '%s' parser not configured.", materie)
     return []

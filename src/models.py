@@ -40,11 +40,24 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class Discipline(str, Enum):
-    """Core evaluation disciplines in the Romanian Baccalaureate."""
+    """Written examination disciplines in the Romanian Baccalaureate."""
 
     MATEMATICA = "Matematica"
     INFORMATICA = "Informatica"
     ROMANA = "Limba si literatura romana"
+    ISTORIE = "Istorie"
+    FIZICA = "Fizica"
+    CHIMIE = "Chimie"
+    BIOLOGIE = "Biologie"
+    GEOGRAFIE = "Geografie"
+    LOGICA = "Logica"
+    PSIHOLOGIE = "Psihologie"
+    ECONOMIE = "Economie"
+    SOCIOLOGIE = "Sociologie"
+    FILOSOFIE = "Filosofie"
+    ENGLEZA = "Limba engleza"
+    FRANCEZA = "Limba franceza"
+    GERMANA = "Limba germana"
 
 
 class ExamSection(str, Enum):
@@ -109,8 +122,8 @@ class BacItem(BaseModel):
     )
     an: int = Field(
         ...,
-        description="Calendar year of examination (2010-2030)",
-        ge=2010,
+        description="Calendar year of examination (1880-2030)",
+        ge=1880,
         le=2030,
     )
     sesiune: ExamSession | str = Field(

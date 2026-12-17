@@ -1,20 +1,23 @@
 """Crawler for Romanian Baccalaureate exam PDFs.
 
 Discovers and downloads official Subiect and Barem PDF pairs from edu.ro
-archives (supporting multiple calendar years and target disciplines),
-storing raw files in data/raw/<year>/.
+archives (and Wayback Machine mirrors for historical years), supporting all
+written Baccalaureate disciplines across 2012-2026, storing raw files in
+data/raw/<year>/.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import io
 import logging
 import re
 import sys
 import zipfile
 from pathlib import Path
-from urllib.parse import urljoin
+from typing import TypedDict
+from urllib.parse import unquote, urljoin
 
 import httpx
 from bs4 import BeautifulSoup
@@ -28,31 +31,109 @@ logging.basicConfig(
 )
 logger = logging.getLogger("RoBac.Crawler")
 
-DISCIPLINE_RULES = {
+MINORITY_LANG_MARKERS = (
+    "_lma",
+    "_lge",
+    "_lsr",
+    "_lsk",
+    "_lua",
+    "_lcr",
+    "_lit",
+    "_ltr",
+    "maghiara",
+    "germana",
+    "minoritat",
+)
+
+
+class DisciplineRule(TypedDict):
+    zip_keywords: list[str]
+    var_any: list[str]
+    var_prefer: list[str]
+
+
+DISCIPLINE_RULES: dict[str, DisciplineRule] = {
+    "Romana": {
+        "zip_keywords": ["e_a_", "ea_", "llr", "romana"],
+        "var_any": ["romana"],
+        "var_prefer": ["real"],
+    },
     "Matematica": {
-        "zip_keywords": ["matematica", "e_c_"],
-        "var_must": ["mate-info", "_var_", "lro"],
+        "zip_keywords": ["e_c_", "ec_", "matematica"],
+        "var_any": ["matematica", "mate_"],
+        "var_prefer": ["mate-info", "m_mate"],
+    },
+    "Istorie": {
+        "zip_keywords": ["e_c_", "ec_", "istorie"],
+        "var_any": ["istorie"],
+        "var_prefer": ["lro"],
     },
     "Informatica": {
-        "zip_keywords": ["informatica", "e_d_"],
-        "var_must": ["sp_mi", "_var_", "lro"],
+        "zip_keywords": ["e_d_", "ed_", "informatica"],
+        "var_any": ["informatica"],
+        "var_prefer": ["mi_c", "sp_mi", "lro"],
     },
-    "Romana": {
-        "zip_keywords": ["llr", "romana", "e_a_"],
-        "var_must": ["real", "_var_"],
+    "Fizica": {
+        "zip_keywords": ["e_d_", "ed_", "fizica"],
+        "var_any": ["fizica"],
+        "var_prefer": ["teoretic", "lro"],
+    },
+    "Chimie": {
+        "zip_keywords": ["e_d_", "ed_", "chimie"],
+        "var_any": ["chimie"],
+        "var_prefer": ["organica", "lro"],
+    },
+    "Biologie": {
+        "zip_keywords": ["e_d_", "ed_", "biologie", "anat", "bio_"],
+        "var_any": ["anat_fiz", "bio_veg", "biologie"],
+        "var_prefer": ["anat_fiz", "lro"],
+    },
+    "Geografie": {
+        "zip_keywords": ["e_d_", "ed_", "geografie"],
+        "var_any": ["geografie"],
+        "var_prefer": ["lro"],
+    },
+    "Logica": {
+        "zip_keywords": ["e_d_", "ed_", "logica"],
+        "var_any": ["logica"],
+        "var_prefer": ["lro"],
+    },
+    "Psihologie": {
+        "zip_keywords": ["e_d_", "ed_", "psihologie"],
+        "var_any": ["psihologie"],
+        "var_prefer": ["lro"],
+    },
+    "Economie": {
+        "zip_keywords": ["e_d_", "ed_", "economie"],
+        "var_any": ["economie"],
+        "var_prefer": ["lro"],
+    },
+    "Sociologie": {
+        "zip_keywords": ["e_d_", "ed_", "sociologie"],
+        "var_any": ["sociologie"],
+        "var_prefer": ["lro"],
+    },
+    "Filosofie": {
+        "zip_keywords": ["e_d_", "ed_", "filosofie", "filozofie"],
+        "var_any": ["filosofie", "filozofie"],
+        "var_prefer": ["lro"],
     },
 }
 
+ALL_DISCIPLINES = list(DISCIPLINE_RULES.keys())
+DEFAULT_YEARS = list(range(2012, 2027))
 
-def get_year_base_url(year: int) -> str:
-    """Build official CNPEE entry point URL for a calendar year."""
-    if year >= 2026:
-        return f"http://subiecte.edu.ro/{year}/bacalaureat/Subiecte_si_bareme/"
-    return f"http://subiecte{year}.edu.ro/{year}/bacalaureat/Subiecte_si_bareme/"
+
+def get_year_candidate_urls(year: int) -> list[str]:
+    """Build candidate official CNPEE entry point URLs for a calendar year."""
+    return [
+        f"http://subiecte{year}.edu.ro/{year}/bacalaureat/Subiecte_si_bareme/",
+        f"http://subiecte.edu.ro/{year}/bacalaureat/Subiecte_si_bareme/",
+    ]
 
 
 def find_wayback_snapshot(client: httpx.Client, target_url: str) -> str | None:
-    """Query Internet Archive Wayback Machine API for archived CNPEE mirrors."""
+    """Query Internet Archive Wayback Machine (available API + CDX fallback)."""
     api_url = f"http://archive.org/wayback/available?url={target_url}"
     try:
         resp = client.get(api_url, timeout=10.0)
@@ -62,55 +143,108 @@ def find_wayback_snapshot(client: httpx.Client, target_url: str) -> str | None:
             if snap and snap.get("available") and snap.get("url"):
                 return str(snap["url"])
     except (httpx.HTTPError, OSError, ValueError) as exc:
-        logger.warning("Wayback mirror lookup failed for %s: %s", target_url, exc)
+        logger.debug("Wayback available lookup failed for %s: %s", target_url, exc)
+
+    cdx_url = (
+        f"https://web.archive.org/cdx/search/cdx?url={target_url}"
+        "&output=json&limit=1&filter=statuscode:200&fl=timestamp,original"
+    )
+    try:
+        resp = client.get(cdx_url, timeout=12.0)
+        if resp.status_code == 200:
+            rows = resp.json()
+            if isinstance(rows, list) and len(rows) > 1:
+                timestamp, original = rows[1][0], rows[1][1]
+                return f"https://web.archive.org/web/{timestamp}/{original}"
+    except (httpx.HTTPError, OSError, ValueError, IndexError) as exc:
+        logger.debug("Wayback CDX lookup failed for %s: %s", target_url, exc)
+
     return None
+
+
+def _extract_zip_links(html: str, base_url: str) -> list[str]:
+    soup = BeautifulSoup(html, "html.parser")
+    links: list[str] = []
+    seen: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        href_val = a.get("href")
+        if isinstance(href_val, str) and href_val.strip().lower().endswith(".zip"):
+            full = urljoin(base_url, href_val.strip())
+            if full not in seen:
+                seen.add(full)
+                links.append(full)
+    return links
 
 
 def find_matching_zip_urls(client: httpx.Client, year: int) -> list[str]:
     """Find all candidate exam zip packages on the ministry session index.
 
     Attempts direct HTTP access first; falls back to Wayback Machine snapshots
-    for historical archived years (e.g. 2015-2023).
+    for historical archived years (e.g. 2012-2023).
     """
-    base_url = get_year_base_url(year)
-    urls: list[str] = []
+    candidates = get_year_candidate_urls(year)
 
-    # 1. Try direct ministry portal
-    try:
-        resp = client.get(base_url, timeout=15.0)
-        if resp.status_code == 200:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for a in soup.find_all("a", href=True):
-                href_val = a.get("href")
-                if isinstance(href_val, str) and href_val.strip().endswith(".zip"):
-                    urls.append(urljoin(base_url, href_val.strip()))
-            if urls:
-                return urls
-    except (httpx.HTTPError, OSError) as exc:
-        logger.info(
-            "[%d] Direct portal not reachable (%s); querying archive.", year, exc
-        )
+    # 1. Try direct ministry portals
+    for base_url in candidates:
+        try:
+            resp = client.get(base_url, timeout=10.0)
+            if resp.status_code == 200:
+                urls = _extract_zip_links(resp.text, base_url)
+                if urls:
+                    return urls
+        except (httpx.HTTPError, OSError):
+            continue
 
     # 2. Fallback to Wayback Machine for historical years
-    logger.info("[%d] Querying Wayback Machine archive mirror...", year)
-    snapshot_url = find_wayback_snapshot(client, base_url)
-    if snapshot_url:
+    logger.info("[%d] Direct portal unavailable; querying Wayback Machine...", year)
+    for base_url in candidates:
+        snapshot_url = find_wayback_snapshot(client, base_url)
+        if not snapshot_url:
+            continue
         try:
             resp = client.get(snapshot_url, timeout=25.0)
             if resp.status_code == 200:
-                soup = BeautifulSoup(resp.text, "html.parser")
-                for a in soup.find_all("a", href=True):
-                    href_val = a.get("href")
-                    if isinstance(href_val, str) and href_val.strip().endswith(".zip"):
-                        urls.append(urljoin(snapshot_url, href_val.strip()))
-                logger.info(
-                    "[%d] Discovered %d archives via Wayback mirror.", year, len(urls)
-                )
-                return urls
+                urls = _extract_zip_links(resp.text, snapshot_url)
+                if urls:
+                    logger.info(
+                        "[%d] Discovered %d archives via Wayback mirror.",
+                        year,
+                        len(urls),
+                    )
+                    return urls
         except (httpx.HTTPError, OSError) as exc:
             logger.warning("[%d] Error fetching Wayback snapshot: %s", year, exc)
 
     return []
+
+
+def _find_rubric_in_zip(var_lower: str, name_map: dict[str, str]) -> str | None:
+    """Locate the matching rubric PDF filename inside a zip archive."""
+    cand_patterns = [
+        re.sub(r"_[cpascal]+_var_", "_bar_", var_lower, flags=re.IGNORECASE),
+        var_lower.replace("_var_", "_bar_"),
+        var_lower.replace("var_", "bar_"),
+        re.sub(r"_var_(\d+)", r"_bar_\1", var_lower),
+    ]
+    for cand in cand_patterns:
+        if cand != var_lower and cand in name_map:
+            return name_map[cand]
+
+    # Fallback: match same stem prefix + _bar_ (for C/Pascal variants sharing one rubric)
+    var_base = Path(var_lower).name
+    m = re.search(r"(.+?)_var_(\d+)", var_base)
+    if m:
+        prefix, num = m.group(1), m.group(2)
+        prefix_clean = re.sub(r"_(c|pascal)$", "", prefix)
+        for k_low, orig in name_map.items():
+            k_base = Path(k_low).name
+            if (
+                f"_bar_{num}" in k_base
+                and k_base.startswith(prefix_clean[:12])
+                and not any(mk in k_base for mk in MINORITY_LANG_MARKERS)
+            ):
+                return orig
+    return None
 
 
 def extract_discipline_from_zip(
@@ -120,34 +254,37 @@ def extract_discipline_from_zip(
 ) -> tuple[Path, Path] | None:
     """Extract matching statement and rubric PDF pair from an in-memory zip archive."""
     rules = DISCIPLINE_RULES[discipline]
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile:
+        return None
+
+    with zf as z:
         name_map = {n.lower(): n for n in z.namelist()}
-        var_entry: str | None = None
-        bar_entry: str | None = None
+        candidates: list[tuple[int, str, str]] = []
 
         for name in z.namelist():
             lower = name.lower()
-            if not lower.endswith(".pdf"):
+            base = Path(lower).name
+            if not base.endswith(".pdf"):
                 continue
-            # Skip minority language variants when looking for standard Romanian
-            if discipline == "Romana" and ("maghiara" in lower or "minoritat" in lower):
+            if "_var_" not in base and "var_" not in base:
                 continue
-            if all(k in lower for k in rules["var_must"]):
-                # Statements for CS may include _C_var_ or _Pascal_var_, while bareme are unified _bar_
-                cand_patterns = [
-                    re.sub(r"_[cpascal]+_var_", "_bar_", lower, flags=re.IGNORECASE),
-                    lower.replace("_var_", "_bar_"),
-                    lower.replace("var_", "bar_"),
-                ]
-                for cand in cand_patterns:
-                    if cand != lower and cand in name_map:
-                        var_entry = name
-                        bar_entry = name_map[cand]
-                        break
-                if var_entry and bar_entry:
-                    break
+            if any(mk in base for mk in MINORITY_LANG_MARKERS):
+                continue
+            if not any(kw in base for kw in rules["var_any"]):
+                continue
 
-        if var_entry and bar_entry:
+            bar_entry = _find_rubric_in_zip(lower, name_map)
+            if not bar_entry:
+                continue
+
+            score = sum(1 for pref in rules["var_prefer"] if pref in base)
+            candidates.append((score, name, bar_entry))
+
+        if candidates:
+            candidates.sort(key=lambda x: (-x[0], x[1]))
+            _, var_entry, bar_entry = candidates[0]
             subiect_path = output_dir / Path(var_entry).name
             barem_path = output_dir / Path(bar_entry).name
             subiect_path.write_bytes(z.read(var_entry))
@@ -157,50 +294,23 @@ def extract_discipline_from_zip(
     return None
 
 
-def crawl_discipline(
-    client: httpx.Client,
-    year: int,
-    discipline: str,
-    output_dir: Path,
-    candidate_zips: list[str],
-) -> tuple[Path, Path] | None:
-    """Find and download exam pair for a given year and discipline."""
-    rules = DISCIPLINE_RULES[discipline]
-    # Filter zips matching discipline keywords, prioritizing primary summer session
-    relevant = [
-        z
-        for z in candidate_zips
-        if any(kw in z.lower() for kw in rules["zip_keywords"])
-    ]
-    relevant.sort(
-        key=lambda z: 0 if "iulie" in z.lower() or "iunie" in z.lower() else 1
-    )
+def _prioritize_zips(zips: list[str]) -> list[str]:
+    """Sort candidate zips to prefer primary summer session over reserve/special."""
 
-    for zip_url in relevant:
-        logger.info(
-            "[%d - %s] Downloading %s", year, discipline, zip_url.split("/")[-1]
-        )
-        try:
-            resp = client.get(zip_url, timeout=30.0)
-            if resp.status_code != 200:
-                continue
-            pair = extract_discipline_from_zip(resp.content, discipline, output_dir)
-            if pair:
-                subiect, barem = pair
-                logger.info(
-                    "[%d - %s] Extracted %s and %s",
-                    year,
-                    discipline,
-                    subiect.name,
-                    barem.name,
-                )
-                return pair
-        except (httpx.HTTPError, OSError) as exc:
-            logger.warning(
-                "[%d - %s] Error downloading %s: %s", year, discipline, zip_url, exc
-            )
+    def sort_key(u: str) -> tuple[int, int, str]:
+        low = u.lower()
+        is_rezerva = 1 if "rezerv" in low else 0
+        if "iulie" in low or "iunie" in low:
+            ses_rank = 0
+        elif "aug" in low or "toamna" in low:
+            ses_rank = 1
+        elif "special" in low:
+            ses_rank = 2
+        else:
+            ses_rank = 3
+        return (is_rezerva, ses_rank, low)
 
-    return None
+    return sorted(zips, key=sort_key)
 
 
 def crawl_year(
@@ -209,7 +319,7 @@ def crawl_year(
     disciplines: list[str],
     raw_root: Path = REPO_ROOT / "data/raw",
 ) -> dict[str, tuple[Path, Path]]:
-    """Crawl exam pairs for a calendar year."""
+    """Crawl exam pairs for a calendar year with per-year in-memory ZIP caching."""
     output_dir = raw_root / str(year)
     output_dir.mkdir(parents=True, exist_ok=True)
     results: dict[str, tuple[Path, Path]] = {}
@@ -219,31 +329,198 @@ def crawl_year(
         logger.warning("[%d] No exam zip archives discovered on server.", year)
         return results
 
+    zip_cache: dict[str, bytes | None] = {}
+
     for disc in disciplines:
         if disc not in DISCIPLINE_RULES:
             logger.warning("Unknown discipline '%s', skipping.", disc)
             continue
-        pair = crawl_discipline(client, year, disc, output_dir, candidate_zips)
-        if pair:
-            results[disc] = pair
+
+        rules = DISCIPLINE_RULES[disc]
+        relevant = _prioritize_zips(
+            [
+                z
+                for z in candidate_zips
+                if any(kw in z.lower() for kw in rules["zip_keywords"])
+            ]
+        )
+
+        for zip_url in relevant:
+            if zip_url not in zip_cache:
+                logger.info("[%d] Downloading %s", year, zip_url.split("/")[-1])
+                try:
+                    resp = client.get(zip_url, timeout=40.0)
+                    zip_cache[zip_url] = resp.content if resp.status_code == 200 else None
+                except (httpx.HTTPError, OSError) as exc:
+                    logger.warning("[%d] Error downloading %s: %s", year, zip_url, exc)
+                    zip_cache[zip_url] = None
+
+            zip_bytes = zip_cache[zip_url]
+            if not zip_bytes:
+                continue
+
+            pair = extract_discipline_from_zip(zip_bytes, disc, output_dir)
+            if pair:
+                subiect, barem = pair
+                logger.info(
+                    "[%d - %s] Extracted %s and %s",
+                    year,
+                    disc,
+                    subiect.name,
+                    barem.name,
+                )
+                results[disc] = pair
+                break
 
     return results
+
+
+SUBIECTE_RO_SLUG_MAP: dict[str, tuple[str, str]] = {
+    "matematica-mate-info": ("Matematica", "mate-info"),
+    "matematica-stiintele-naturii": ("Matematica", "stiinte-ale-naturii"),
+    "matematica-tehnologic": ("Matematica", "tehnologic"),
+    "matematica-pedagogic": ("Matematica", "pedagogic"),
+    "informatica-mate-info": ("Informatica", "mate-info"),
+    "informatica-stiintele-naturii": ("Informatica", "stiinte-ale-naturii"),
+    "romana-real": ("Limba si literatura romana", "real"),
+    "romana-uman": ("Limba si literatura romana", "umanist"),
+    "istorie": ("Istorie", "umanist"),
+    "fizica-teoretic": ("Fizica", "teoretic"),
+    "fizica-tehnologic": ("Fizica", "tehnologic"),
+    "chimie-organica": ("Chimie", "organica"),
+    "chimie-anorganica": ("Chimie", "anorganica"),
+    "biologie-anatomie": ("Biologie", "anatomie"),
+    "biologie-vegetala-si-animala": ("Biologie", "vegetala-si-animala"),
+    "geografie": ("Geografie", "general"),
+    "logica": ("Logica", "general"),
+    "psihologie": ("Psihologie", "general"),
+    "economie": ("Economie", "general"),
+    "sociologie": ("Sociologie", "general"),
+    "filosofie": ("Filosofie", "general"),
+    "limbi-straine-engleza": ("Limba engleza", "general"),
+    "limbi-straine-franceza": ("Limba franceza", "general"),
+    "limbi-straine-germana": ("Limba germana", "general"),
+}
+
+
+async def _fetch_subiecte_ro_session(
+    client: httpx.AsyncClient,
+    sem: asyncio.Semaphore,
+    url: str,
+    raw_root: Path,
+) -> tuple[bool, bool]:
+    """Fetch one session page from subiecte.ro and save statement/rubric PDFs."""
+    parts = url.rstrip("/").split("/")
+    year, slug, session = parts[-3], parts[-2], parts[-1]
+    materie, profil = SUBIECTE_RO_SLUG_MAP.get(
+        slug, (slug.replace("-", " ").title(), "general")
+    )
+    out_dir = raw_root / materie / profil
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    stem = f"{year}_{session}_{slug}".replace("-", "_")
+    var_path = out_dir / f"{stem}_var_01.pdf"
+    bar_path = out_dir / f"{stem}_bar_01.pdf"
+    if var_path.exists() and bar_path.exists():
+        return True, True
+
+    async with sem:
+        try:
+            resp = await client.get(url, timeout=20.0)
+            if resp.status_code != 200:
+                return False, False
+            raw_files = re.findall(r"file=([^&\"'\s]+)", resp.text)
+            file_paths = [unquote(f) for f in raw_files if "/fisiere/" in unquote(f)]
+            if not file_paths:
+                return False, False
+
+            var_file = file_paths[0]
+            bar_file = file_paths[1] if len(file_paths) > 1 else None
+
+            if not bar_file:
+                r_bar = await client.get(f"{url}/barem", timeout=20.0)
+                if r_bar.status_code == 200:
+                    bar_files = [
+                        unquote(f)
+                        for f in re.findall(r"file=([^&\"'\s]+)", r_bar.text)
+                        if "/fisiere/" in unquote(f)
+                    ]
+                    if bar_files:
+                        bar_file = bar_files[0]
+
+            got_var = var_path.exists()
+            got_bar = bar_path.exists()
+
+            if not got_var and var_file:
+                rv = await client.get(
+                    urljoin("https://subiecte.ro", var_file), timeout=30.0
+                )
+                if rv.status_code == 200 and rv.content.startswith(b"%PDF"):
+                    var_path.write_bytes(rv.content)
+                    got_var = True
+
+            if not got_bar and bar_file:
+                rb = await client.get(
+                    urljoin("https://subiecte.ro", bar_file), timeout=30.0
+                )
+                if rb.status_code == 200 and rb.content.startswith(b"%PDF"):
+                    bar_path.write_bytes(rb.content)
+                    got_bar = True
+
+            return got_var, got_bar
+        except (httpx.HTTPError, OSError):
+            return False, False
+
+
+async def crawl_subiecte_ro(
+    raw_root: Path = REPO_ROOT / "data/raw",
+    concurrency: int = 12,
+) -> tuple[int, int]:
+    """Download all historical Baccalaureate exams (2008-2027) from subiecte.ro."""
+    headers = {"User-Agent": "Mozilla/5.0"}
+    async with httpx.AsyncClient(
+        follow_redirects=True, timeout=30.0, headers=headers
+    ) as client:
+        r = await client.get("https://subiecte.ro/sitemap.xml")
+        r.raise_for_status()
+        urls = re.findall(r"<loc>(https://subiecte\.ro/bac/20\d\d/[^<]+)</loc>", r.text)
+        session_urls = sorted(
+            {u for u in urls if u.count("/") == 6 and not u.endswith("/barem")}
+        )
+        logger.info("Discovered %d session pages on subiecte.ro", len(session_urls))
+
+        sem = asyncio.Semaphore(concurrency)
+        results = await asyncio.gather(
+            *[
+                _fetch_subiecte_ro_session(client, sem, u, raw_root)
+                for u in session_urls
+            ]
+        )
+        n_var = sum(1 for v, _ in results if v)
+        n_bar = sum(1 for _, b in results if b)
+        return n_var, n_bar
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="RoBac-Eval: Multi-Year Exam Crawler")
     parser.add_argument(
+        "--source",
+        choices=["subiecte-ro", "edu-ro"],
+        default="subiecte-ro",
+        help="Archive source to crawl (defaults to subiecte-ro for 2008-2027 full coverage)",
+    )
+    parser.add_argument(
         "--years",
         nargs="+",
         type=int,
-        default=[2024],
-        help="Calendar years to crawl (e.g. --years 2024 2025)",
+        default=DEFAULT_YEARS,
+        help="Calendar years to crawl for edu-ro source (defaults to 2012..2026)",
     )
     parser.add_argument(
         "--disciplines",
         nargs="+",
-        default=["Matematica", "Informatica", "Romana"],
-        help="Target disciplines (Matematica, Informatica, Romana)",
+        default=ALL_DISCIPLINES,
+        help=f"Target disciplines for edu-ro source (defaults to all {len(ALL_DISCIPLINES)})",
     )
     parser.add_argument(
         "--output-dir",
@@ -253,8 +530,18 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    print(f"Starting crawl for years {args.years} across {args.disciplines}...")
-    with httpx.Client(follow_redirects=True, timeout=30.0) as client:
+    if args.source == "subiecte-ro":
+        print(f"Crawling full archive (2008-2027) from subiecte.ro into {args.output_dir}...")
+        n_var, n_bar = asyncio.run(crawl_subiecte_ro(raw_root=args.output_dir))
+        print(f"\n[DONE] subiecte.ro crawl complete: {n_var} statements, {n_bar} rubrics.")
+        return
+
+    print(
+        f"Starting crawl for {len(args.years)} years ({min(args.years)}-{max(args.years)}) "
+        f"across {len(args.disciplines)} disciplines..."
+    )
+    with httpx.Client(follow_redirects=True, timeout=40.0) as client:
+        total_pairs = 0
         for year in args.years:
             year_results = crawl_year(
                 client=client,
@@ -262,11 +549,14 @@ def main() -> None:
                 disciplines=args.disciplines,
                 raw_root=args.output_dir,
             )
+            total_pairs += len(year_results)
             print(
                 f"\n[OK] Year {year}: Downloaded {len(year_results)} disciplines into {args.output_dir / str(year)}:"
             )
             for disc, (subiect, barem) in year_results.items():
                 print(f" - [{disc}] {subiect.name} | {barem.name}")
+
+    print(f"\n[DONE] Total exam pairs downloaded: {total_pairs}")
 
 
 if __name__ == "__main__":
