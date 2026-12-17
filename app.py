@@ -121,4 +121,9 @@ if prompt.strip():
     clf = load_clf(str(DATA_PATH))
     if clf is not None:
         label, conf = predict_prompt_with_confidence(clf, prompt)
-        st.write(f"Predicție: **{label}** ({conf * 100:.0f}%)")
+        if label.startswith("Incert") and conf > 0:
+            probs = clf.predict_proba([prompt])[0]
+            closest = str(clf.classes_[int(probs.argmax())])
+            st.write(f"Predicție: **{label}** · cel mai apropiat: **{closest}** ({conf * 100:.0f}%)")
+        else:
+            st.write(f"Predicție: **{label}** ({conf * 100:.0f}%)")
