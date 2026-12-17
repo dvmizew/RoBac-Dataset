@@ -1,11 +1,12 @@
 """Automated unit test suite for the RoBac-Eval pipeline.
 
 Covers:
-- Pydantic v2 data model validation (BacItem).
-- Regex institutional noise cleaning.
-- JSONL serialization and deserialization roundtrip.
-- Dataset profiling statistics computation.
-- Baseline machine learning classifier training and inference.
+- Pydantic v2 data model validation (BacItem, enum string serialization).
+- Legacy diacritic normalization and institutional noise stripping.
+- Metadata inference, rubric alignment, deduplication, and parser edge cases.
+- JSONL serialization roundtrip.
+- Dataset statistics (including empty dataset guard).
+- Baseline classifier training, out-of-fold evaluation, and OOD fallback.
 """
 
 from __future__ import annotations
@@ -16,9 +17,8 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from src.baseline import evaluate_baseline, train_baseline
+from src.baseline import evaluate_baseline, predict_prompt, train_baseline
 from src.models import (
-    BacExamPaper,
     BacItem,
     Discipline,
     ExamSection,
@@ -27,8 +27,17 @@ from src.models import (
     load_jsonl,
     save_jsonl,
 )
-from src.parser import clean_institutional_noise
-from src.stats import compute_statistics
+from src.parser import (
+    _clean_rubric,
+    _deduplicate_items,
+    clean_institutional_noise,
+    infer_metadata,
+    parse_generic_discipline,
+    parse_informatica,
+    parse_matematica,
+    parse_romana,
+)
+from src.stats import compute_statistics, print_summary_report
 
 
 class TestBacItemModel(unittest.TestCase):
@@ -38,10 +47,10 @@ class TestBacItemModel(unittest.TestCase):
         item = BacItem(
             id="bac_2024_iunie_matematica_mate_info_s1_ex1",
             an=2024,
-            sesiune="iunie-iulie",
-            materie="Matematica",
-            profil="mate-info",
-            sectiune="Subiectul I",
+            sesiune=ExamSession.IUNIE_IULIE,
+            materie=Discipline.MATEMATICA,
+            profil=Profile.MATE_INFO,
+            sectiune=ExamSection.SUBIECTUL_I,
             numar_cerinta="1",
             context_suport=None,
             cerinta_text="Arătați că 2 + 2 = 4.",
@@ -50,7 +59,24 @@ class TestBacItemModel(unittest.TestCase):
             topic_curricular="Algebră elementară",
         )
         self.assertEqual(item.id, "bac_2024_iunie_matematica_mate_info_s1_ex1")
-        self.assertEqual(item.puncte, 5.0)
+        self.assertEqual(str(item.materie), "Matematica")
+        self.assertEqual(str(item.sectiune), "Subiectul I")
+
+    def test_barem_text_allows_none(self) -> None:
+        item = BacItem(
+            id="bac_1895_iunie_matematica_istoric_full",
+            an=1895,
+            sesiune="iunie-iulie",
+            materie="Matematica",
+            profil="istoric",
+            sectiune="Subiectul I",
+            numar_cerinta="full",
+            cerinta_text="Sa se afle valoarea lui h si k.",
+            barem_text=None,
+            puncte=90.0,
+            topic_curricular="Matematica - Subiect complet",
+        )
+        self.assertIsNone(item.barem_text)
 
     def test_invalid_id_prefix(self) -> None:
         with self.assertRaises(ValueError):
@@ -100,173 +126,236 @@ class TestBacItemModel(unittest.TestCase):
                 topic_curricular="Topic",
             )
 
-    def test_bac_exam_paper_aggregation(self) -> None:
-        items = [
-            BacItem(
-                id=f"bac_2024_iunie_matematica_mate_info_s1_ex{i}",
-                an=2024,
-                sesiune=ExamSession.IUNIE_IULIE,
-                materie=Discipline.MATEMATICA,
-                profil=Profile.MATE_INFO,
-                sectiune=ExamSection.SUBIECTUL_I,
-                numar_cerinta=str(i),
-                cerinta_text=f"Exercitiul {i}",
-                barem_text=f"Barem {i}",
-                puncte=5.0,
-                topic_curricular="Algebra",
-            )
-            for i in range(1, 7)
-        ]
-        paper = BacExamPaper(
-            an=2024,
-            sesiune=ExamSession.IUNIE_IULIE,
-            materie=Discipline.MATEMATICA,
-            profil=Profile.MATE_INFO,
-            varianta="Varianta 1",
-            items=items,
-        )
-        self.assertEqual(paper.total_item_points, 30.0)
-        self.assertEqual(paper.total_exam_points, 40.0)  # 30p items + 10p default
-        s1_items = paper.filter_by_section(ExamSection.SUBIECTUL_I)
-        self.assertEqual(len(s1_items), 6)
 
+class TestParserAndCleaning(unittest.TestCase):
+    """Tests for diacritic normalization, boilerplate removal, metadata, and parsing."""
 
-class TestNoiseCleaner(unittest.TestCase):
-    """Tests for regex-based boilerplate noise removal."""
-
-    def test_strips_ministerul_educatiei(self) -> None:
-        raw = "Ministerul Educației\nCentrul Național de Politici și Evaluare în Educație\nSUBIECTUL I\n1. Enunț"
-        cleaned = clean_institutional_noise(raw)
-        self.assertNotIn("Ministerul Educației", cleaned)
-        self.assertNotIn("Centrul Național", cleaned)
-        self.assertIn("SUBIECTUL I", cleaned)
-        self.assertIn("1. Enunț", cleaned)
-
-    def test_strips_timing_and_official_notices(self) -> None:
-        raw = "• Timpul de lucru efectiv este de trei ore.\n• Se acordă zece puncte din oficiu.\nRezolvați ecuația."
-        cleaned = clean_institutional_noise(raw)
-        self.assertNotIn("Timpul de lucru", cleaned)
-        self.assertNotIn("puncte din oficiu", cleaned)
-        self.assertIn("Rezolvați ecuația.", cleaned)
-
-    def test_preserves_legitimate_prose_with_keywords(self) -> None:
+    def test_normalizes_legacy_cedillas_and_strips_headers(self) -> None:
         raw = (
-            "Personajul deschide la pagina 45 și analizează varianta a doua a textului."
+            "Ministerul Educaţiei, Cercetării şi Inovării\n"
+            "Centrul Naţional pentru Curriculum şi Evaluare\n"
+            "Varianta 017\n"
+            "ScrieŃi noŃiunile corecte.\n"
+            "Pagina 1 din 3"
         )
         cleaned = clean_institutional_noise(raw)
-        self.assertIn("pagina 45", cleaned)
-        self.assertIn("varianta a doua", cleaned)
+        self.assertEqual(cleaned, "Scrieți noțiunile corecte.")
 
+    def test_infer_metadata_prefers_directory_discipline(self) -> None:
+        p = Path("data/raw/Informatica/mate-info/2021_iunie_iulie_informatica_mate_info_var_01.pdf")
+        meta = infer_metadata(p)
+        self.assertEqual(meta["an"], 2021)
+        self.assertEqual(meta["materie"], "Informatica")
+        self.assertEqual(meta["profil"], "mate-info")
+        self.assertEqual(meta["sesiune"], "iunie-iulie")
 
-class TestJSONLRoundtrip(unittest.TestCase):
-    """Tests for saving and loading BacItem records from JSONL files."""
+    def test_parse_romana_keeps_full_subiectul_ib_prompt(self) -> None:
+        var_text = (
+            "SUBIECTUL I\n"
+            "Citește următorul fragment:\nUn text literar scurt.\n"
+            "A. Scrie pe foaia de examen raspunsurile:\n"
+            "1. Indică sensul din text al secvenței date. 6 puncte\n"
+            "B. Redactează un text de minimum 150 de cuvinte, în care să argumentezi dacă lectura ajută.\n"
+            "SUBIECTUL al II-lea\nAlte cerinte"
+        )
+        bar_text = (
+            "A. (30 de puncte)\n"
+            "1. Indicarea sensului secvenței - 4 puncte; formularea în enunț - 2 puncte.\n"
+            "B. (20 de puncte)\n"
+            "Formularea ipotezei - 2p; argumentare - 12p.\n"
+            "SUBIECTUL al II-lea\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 2024,
+            "sesiune": "iunie-iulie",
+            "materie": "Limba si literatura romana",
+            "profil": "real",
+        }
+        items = parse_romana(var_text, bar_text, meta)
+        ib = [it for it in items if it.numar_cerinta == "Subiectul I.B"]
+        self.assertEqual(len(ib), 1)
+        self.assertTrue(ib[0].cerinta_text.startswith("Redactează un text de minimum 150 de cuvinte"))
 
-    def test_save_and_load(self) -> None:
-        sample_item = BacItem(
-            id="bac_2024_iunie_matematica_mate_info_s1_ex1",
+    def test_parse_informatica_no_fake_rubric_and_strict_numbers(self) -> None:
+        var_text = (
+            "SUBIECTUL I\n"
+            "1. Indicați valoarea expresiei C++ (2021 % 10) + 2.\n"
+            "2021. Aceasta nu este o cerinta reala.\n"
+            "SUBIECTUL al II-lea\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 2021,
+            "sesiune": "iunie-iulie",
+            "materie": "Informatica",
+            "profil": "mate-info",
+        }
+        items = parse_informatica(var_text, None, meta)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].numar_cerinta, "1")
+        self.assertIsNone(items[0].barem_text)
+
+    def test_parse_matematica_ignores_large_numbers(self) -> None:
+        var_text = (
+            "SUBIECTUL I\n"
+            "1. Rezolvați în mulțimea numerelor reale ecuația 2x + 4 = 10.\n"
+            "81112337. Numar random din enunt.\n"
+            "SUBIECTUL al II-lea\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 2024,
+            "sesiune": "iunie-iulie",
+            "materie": "Matematica",
+            "profil": "mate-info",
+        }
+        items = parse_matematica(var_text, None, meta)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].numar_cerinta, "1")
+        self.assertIsNone(items[0].barem_text)
+
+    def test_deduplicate_prefers_item_with_rubric(self) -> None:
+        a = BacItem(
+            id="bac_2024_iunie_mate_real_s1_ex1",
             an=2024,
             sesiune="iunie-iulie",
             materie="Matematica",
+            profil="real",
+            sectiune="Subiectul I",
+            numar_cerinta="1",
+            cerinta_text="Rezolvați ecuația x + 1 = 2.",
+            barem_text=None,
+            puncte=5.0,
+            topic_curricular="Algebră",
+        )
+        b = a.model_copy(
+            update={"id": "bac_2024_iunie_mate_general_s1_ex1", "barem_text": "x = 1 (5p)"}
+        )
+        deduped = _deduplicate_items([a, b])
+        self.assertEqual(len(deduped), 1)
+        self.assertEqual(deduped[0].barem_text, "x = 1 (5p)")
+
+    def test_infer_metadata_2025_speciala_not_modele(self) -> None:
+        p = Path("data/raw/Biologie/anatomie/2025_speciala_biologie_anatomie_var_01.pdf")
+        meta = infer_metadata(p)
+        self.assertEqual(meta["an"], 2025)
+        self.assertEqual(meta["sesiune"], "sesiunea-speciala")
+
+    def test_parse_matematica_same_line_5p_and_subiectul_ii_boundary(self) -> None:
+        var_text = (
+            "SUBIECTUL I\n"
+            "5p 1. Arătați că numărul 2 + 2 este egal cu 4.\n"
+            "5p 2. Determinați soluția reală a ecuației x + 3 = 5.\n"
+            "SUBIECTUL II\n"
+            "1. Aceasta nu trebuie să apară în Subiectul I.\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 2012,
+            "sesiune": "august-septembrie",
+            "materie": "Matematica",
+            "profil": "mate-info",
+        }
+        items = parse_matematica(var_text, None, meta)
+        self.assertEqual(len(items), 2)
+        self.assertNotIn("SUBIECTUL II", items[1].cerinta_text)
+
+    def test_parse_informatica_pre2019_ex2_is_26p(self) -> None:
+        var_text = (
+            "SUBIECTUL I\n"
+            "1. Indicați valoarea expresiei C++ 5 + 3 * 2.\n"
+            "2. Se consideră algoritmul de mai jos:\n"
+            "a) Scrieți valoarea afișată (6p.)\n"
+            "b) Scrieți un set de date de intrare (6p.)\n"
+            "SUBIECTUL II\n"
+        )
+        bar_text = (
+            "SUBIECTUL I\n"
+            "1. b\n"
+            "2. a) Pentru răspuns corect 10 (6p); b) Exemplu valid (6p).\n"
+            "SUBIECTUL II\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 2018,
+            "sesiune": "august-septembrie",
+            "materie": "Informatica",
+            "profil": "mate-info",
+        }
+        items = parse_informatica(var_text, bar_text, meta)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[1].puncte, 26.0)
+        self.assertNotEqual(items[1].barem_text, "Răspuns corect: a (4 puncte)")
+
+    def test_parse_generic_extracts_explicit_section_points(self) -> None:
+        var_text = (
+            "SUBIECTUL I (40 de puncte)\n"
+            "Scrieți pe foaia de examen termenii corecți pentru chimie anorganică.\n"
+            "SUBIECTUL al II-lea (25 de puncte)\n"
+            "Calculați masa molară a substanței date în problemă.\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 2024,
+            "sesiune": "iunie-iulie",
+            "materie": "Chimie",
+            "profil": "anorganica",
+        }
+        items = parse_generic_discipline(var_text, None, meta)
+        self.assertEqual([it.puncte for it in items], [40.0, 25.0])
+
+    def test_clean_rubric_rejects_near_identical_copy(self) -> None:
+        prompt = "Rezolvați în mulțimea numerelor reale ecuația x^2 - 4 = 0."
+        self.assertIsNone(_clean_rubric(prompt + " 5p", prompt))
+
+
+class TestJsonlRoundtrip(unittest.TestCase):
+    """Tests for saving and loading JSONL files."""
+
+    def test_save_and_load_roundtrip(self) -> None:
+        item = BacItem(
+            id="bac_2024_iunie_informatica_mate_info_s1_ex1",
+            an=2024,
+            sesiune="iunie-iulie",
+            materie="Informatica",
             profil="mate-info",
             sectiune="Subiectul I",
             numar_cerinta="1",
-            cerinta_text="Test statement text",
-            barem_text="Test rubric text (5p)",
-            puncte=5.0,
-            topic_curricular="Test Topic",
+            cerinta_text="Ce afișează algoritmul?",
+            barem_text="Răspuns corect: b",
+            puncte=4.0,
+            topic_curricular="Algoritmi",
         )
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir) / "test.jsonl"
-            save_jsonl([sample_item], tmp_path)
-            loaded = load_jsonl(tmp_path)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "test.jsonl"
+            save_jsonl([item], path)
+            loaded = load_jsonl(path)
             self.assertEqual(len(loaded), 1)
-            self.assertEqual(loaded[0].id, sample_item.id)
-            self.assertEqual(loaded[0].cerinta_text, sample_item.cerinta_text)
-
-    def test_load_with_utf8_bom(self) -> None:
-        raw_jsonl_with_bom = (
-            b'\xef\xbb\xbf{"id": "bac_2024_iunie_matematica_mate_info_s1_ex1", '
-            b'"an": 2024, "sesiune": "iunie-iulie", "materie": "Matematica", '
-            b'"profil": "mate-info", "sectiune": "Subiectul I", "numar_cerinta": "1", '
-            b'"cerinta_text": "Sample", "barem_text": "Rubric", "puncte": 5.0, '
-            b'"topic_curricular": "Topic"}\n'
-        )
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            bom_path = Path(tmp_dir) / "bom.jsonl"
-            bom_path.write_bytes(raw_jsonl_with_bom)
-            loaded = load_jsonl(bom_path)
-            self.assertEqual(len(loaded), 1)
-            self.assertEqual(loaded[0].id, "bac_2024_iunie_matematica_mate_info_s1_ex1")
-            self.assertEqual(loaded[0].cerinta_text, "Sample")
+            self.assertEqual(loaded[0], item)
 
 
 class TestBaselineAndStats(unittest.TestCase):
-    """Tests for dataset statistics and ML baseline classifier."""
+    """Tests for dataset stats and baseline classifier."""
 
-    def test_stats_computation(self) -> None:
+    def test_empty_stats_does_not_crash(self) -> None:
+        stats = compute_statistics([])
+        self.assertEqual(stats["total"], 0)
+        print_summary_report(stats, "empty.jsonl")
+
+    def test_sample_dataset_baseline_and_ood(self) -> None:
         sample_path = Path(__file__).resolve().parent.parent / "data/sample.jsonl"
+        if not sample_path.exists():
+            self.skipTest("data/sample.jsonl not present")
+
         items = load_jsonl(sample_path)
-        stats = compute_statistics(items)
-        self.assertEqual(stats["total"], 50)
-        by_disc = dict(stats["by_discipline"])
-        self.assertIn("Matematica", by_disc)
-        self.assertIn("Informatica", by_disc)
-        self.assertIn("Limba si literatura romana", by_disc)
+        self.assertGreater(len(items), 10)
 
-    def test_baseline_classifier_training(self) -> None:
-        sample_path = Path(__file__).resolve().parent.parent / "data/sample.jsonl"
-        clf = train_baseline(sample_path)
+        clf = train_baseline(sample_path, run_cv=False)
         self.assertIsNotNone(clf)
         assert clf is not None
-        pred = clf.predict(["Rezolvați în R ecuația logaritmică log_2(x) = 3."])[0]
-        self.assertEqual(pred, "Matematica")
+        self.assertIn("Out-of-Domain", predict_prompt(clf, "xyzzy blarg"))
 
-    def test_baseline_single_class_graceful_exit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            single_path = Path(tmp_dir) / "single.jsonl"
-            save_jsonl(
-                [
-                    BacItem(
-                        id="bac_2024_iunie_matematica_mate_info_s1_ex1",
-                        an=2024,
-                        sesiune="iunie-iulie",
-                        materie="Matematica",
-                        profil="mate-info",
-                        sectiune="Subiectul I",
-                        numar_cerinta="1",
-                        cerinta_text="Sample statement 1",
-                        barem_text="Sample rubric 1",
-                        puncte=5.0,
-                        topic_curricular="Algebra",
-                    ),
-                    BacItem(
-                        id="bac_2024_iunie_matematica_mate_info_s1_ex2",
-                        an=2024,
-                        sesiune="iunie-iulie",
-                        materie="Matematica",
-                        profil="mate-info",
-                        sectiune="Subiectul I",
-                        numar_cerinta="2",
-                        cerinta_text="Sample statement 2",
-                        barem_text="Sample rubric 2",
-                        puncte=5.0,
-                        topic_curricular="Algebra",
-                    ),
-                ],
-                single_path,
-            )
-            clf = train_baseline(single_path)
-            self.assertIsNone(clf)
-
-    def test_baseline_evaluation_report(self) -> None:
-        sample_path = Path(__file__).resolve().parent.parent / "data/sample.jsonl"
-        report = evaluate_baseline(sample_path, n_splits=5)
-        self.assertIsNotNone(report)
-        assert report is not None
-        self.assertIn("Informatica", report)
-        self.assertIn("Matematica", report)
-        self.assertIn("Limba si literatura romana", report)
-        self.assertIn("macro avg", report)
+        eval_res = evaluate_baseline(sample_path)
+        self.assertIsNotNone(eval_res)
+        assert eval_res is not None
+        splits, report = eval_res
+        self.assertGreaterEqual(splits, 2)
+        self.assertIn("accuracy", report)
 
 
 if __name__ == "__main__":

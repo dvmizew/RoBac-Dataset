@@ -1,9 +1,8 @@
 """Crawler for Romanian Baccalaureate exam PDFs.
 
-Discovers and downloads official Subiect and Barem PDF pairs from edu.ro
-archives (and Wayback Machine mirrors for historical years), supporting all
-written Baccalaureate disciplines across 2012-2026, storing raw files in
-data/raw/<year>/.
+Downloads official Subiect and Barem PDF pairs from subiecte.ro (2008-2027,
+default) or edu.ro + Wayback Machine mirrors (2012-2026), organizing files
+into data/raw/<Discipline>/<Profile>/.
 """
 
 from __future__ import annotations
@@ -13,7 +12,6 @@ import asyncio
 import io
 import logging
 import re
-import sys
 import zipfile
 from pathlib import Path
 from typing import TypedDict
@@ -23,12 +21,6 @@ import httpx
 from bs4 import BeautifulSoup
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
-)
 logger = logging.getLogger("RoBac.Crawler")
 
 MINORITY_LANG_MARKERS = (
@@ -221,10 +213,9 @@ def find_matching_zip_urls(client: httpx.Client, year: int) -> list[str]:
 def _find_rubric_in_zip(var_lower: str, name_map: dict[str, str]) -> str | None:
     """Locate the matching rubric PDF filename inside a zip archive."""
     cand_patterns = [
-        re.sub(r"_[cpascal]+_var_", "_bar_", var_lower, flags=re.IGNORECASE),
+        re.sub(r"_(?:c|pascal)_var_", "_bar_", var_lower, flags=re.IGNORECASE),
         var_lower.replace("_var_", "_bar_"),
         var_lower.replace("var_", "bar_"),
-        re.sub(r"_var_(\d+)", r"_bar_\1", var_lower),
     ]
     for cand in cand_patterns:
         if cand != var_lower and cand in name_map:
@@ -256,7 +247,8 @@ def extract_discipline_from_zip(
     rules = DISCIPLINE_RULES[discipline]
     try:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
-    except zipfile.BadZipFile:
+    except zipfile.BadZipFile as exc:
+        logger.warning("Corrupt zip archive for %s: %s", discipline, exc)
         return None
 
     with zf as z:
@@ -268,7 +260,7 @@ def extract_discipline_from_zip(
             base = Path(lower).name
             if not base.endswith(".pdf"):
                 continue
-            if "_var_" not in base and "var_" not in base:
+            if "var_" not in base:
                 continue
             if any(mk in base for mk in MINORITY_LANG_MARKERS):
                 continue
@@ -468,7 +460,8 @@ async def _fetch_subiecte_ro_session(
                     got_bar = True
 
             return got_var, got_bar
-        except (httpx.HTTPError, OSError):
+        except (httpx.HTTPError, OSError) as exc:
+            logger.debug("Failed fetching %s: %s", url, exc)
             return False, False
 
 
@@ -485,7 +478,11 @@ async def crawl_subiecte_ro(
         r.raise_for_status()
         urls = re.findall(r"<loc>(https://subiecte\.ro/bac/20\d\d/[^<]+)</loc>", r.text)
         session_urls = sorted(
-            {u for u in urls if u.count("/") == 6 and not u.endswith("/barem")}
+            {
+                u.rstrip("/")
+                for u in urls
+                if len(u.rstrip("/").split("/")) == 7 and not u.rstrip("/").endswith("/barem")
+            }
         )
         logger.info("Discovered %d session pages on subiecte.ro", len(session_urls))
 
@@ -502,6 +499,9 @@ async def crawl_subiecte_ro(
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
+    )
     parser = argparse.ArgumentParser(description="RoBac-Eval: Multi-Year Exam Crawler")
     parser.add_argument(
         "--source",

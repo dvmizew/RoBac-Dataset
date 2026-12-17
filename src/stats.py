@@ -1,130 +1,146 @@
-"""Dataset exploration and profiling statistics utility for RoBac-Eval.
-
-Computes and displays descriptive statistics across disciplines, examination
-years, sections, point distributions, and text length metrics.
-"""
+"""Dataset statistics and profiling CLI for RoBac-Eval."""
 
 from __future__ import annotations
 
 import argparse
-import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
 from src.models import BacItem, load_jsonl
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def compute_statistics(items: list[BacItem]) -> dict[str, Any]:
-    """Compute comprehensive dataset statistics from loaded BacItem records."""
-    total_items = len(items)
-    if total_items == 0:
+    """Compute structural, curricular, and text complexity statistics."""
+    if not items:
         return {"total": 0}
 
-    by_discipline = Counter(it.materie for it in items)
-    by_year = Counter(it.an for it in items)
-    by_session = Counter(it.sesiune for it in items)
-    by_section = Counter(it.sectiune for it in items)
-    by_profile = Counter(it.profil for it in items)
+    by_discipline: Counter[str] = Counter()
+    by_year: Counter[int] = Counter()
+    by_section: Counter[str] = Counter()
+    by_session: Counter[str] = Counter()
+    by_profile: Counter[str] = Counter()
 
-    points = [it.puncte for it in items]
-    total_points = sum(points)
-    avg_points = total_points / total_items
+    points_list: list[float] = []
+    prompt_word_counts: list[int] = []
+    rubric_word_counts: list[int] = []
+    with_context = 0
+    with_rubric = 0
 
-    cerinta_word_counts = [len(it.cerinta_text.split()) for it in items]
-    barem_word_counts = [len(it.barem_text.split()) for it in items]
+    for item in items:
+        by_discipline[str(item.materie)] += 1
+        by_year[item.an] += 1
+        by_section[str(item.sectiune)] += 1
+        by_session[str(item.sesiune)] += 1
+        by_profile[str(item.profil)] += 1
 
-    items_with_context = sum(1 for it in items if it.context_suport)
+        points_list.append(item.puncte)
+        prompt_word_counts.append(len(item.cerinta_text.split()))
+        if item.barem_text:
+            with_rubric += 1
+            rubric_word_counts.append(len(item.barem_text.split()))
+        if item.context_suport:
+            with_context += 1
+
+    avg_rubric = (
+        round(sum(rubric_word_counts) / len(rubric_word_counts), 1)
+        if rubric_word_counts
+        else 0.0
+    )
 
     return {
-        "total": total_items,
-        "by_discipline": dict(by_discipline),
-        "by_year": dict(by_year),
-        "by_session": dict(by_session),
-        "by_section": dict(by_section),
-        "by_profile": dict(by_profile),
-        "points": {
-            "total": round(total_points, 1),
-            "mean": round(avg_points, 2),
-            "min": min(points),
-            "max": max(points),
-        },
-        "text_metrics": {
-            "avg_cerinta_words": round(sum(cerinta_word_counts) / total_items, 1),
-            "max_cerinta_words": max(cerinta_word_counts),
-            "avg_barem_words": round(sum(barem_word_counts) / total_items, 1),
-            "max_barem_words": max(barem_word_counts),
-            "context_support_ratio": round(items_with_context / total_items * 100, 1),
-        },
+        "total": len(items),
+        "by_discipline": dict(sorted(by_discipline.items())),
+        "by_year": dict(sorted(by_year.items())),
+        "by_section": dict(sorted(by_section.items())),
+        "by_session": dict(sorted(by_session.items())),
+        "by_profile": dict(sorted(by_profile.items())),
+        "points_total": round(sum(points_list), 2),
+        "points_mean": round(sum(points_list) / len(points_list), 2),
+        "points_min": min(points_list),
+        "points_max": max(points_list),
+        "avg_prompt_words": round(sum(prompt_word_counts) / len(prompt_word_counts), 1),
+        "avg_rubric_words": avg_rubric,
+        "max_prompt_words": max(prompt_word_counts),
+        "max_rubric_words": max(rubric_word_counts) if rubric_word_counts else 0,
+        "with_context_count": with_context,
+        "with_context_pct": round((with_context / len(items)) * 100, 1),
+        "with_rubric_count": with_rubric,
+        "with_rubric_pct": round((with_rubric / len(items)) * 100, 1),
     }
 
 
-def print_summary_report(data_path: Path) -> None:
-    """Print formatted summary report of the dataset to standard output."""
-    items = load_jsonl(data_path)
-    stats = compute_statistics(items)
-
-    total = int(stats["total"])
+def print_summary_report(stats: dict[str, Any], source_label: str) -> None:
+    """Print a clean, readable profiling report to stdout."""
+    total = stats["total"]
     print("=" * 64)
-    print(f"  RoBac-Eval: Dataset Profile & Summary ({data_path.name})")
+    print(f"  RoBac-Eval: Dataset Profile & Summary ({source_label})")
     print("=" * 64)
     print(f"Total structured items : {total}")
+    if total == 0:
+        print("Dataset is empty.")
+        print("=" * 64)
+        return
+
     print("-" * 64)
-
-    by_disc = dict(stats["by_discipline"])
     print("\n[Distribution by Discipline]")
-    for disc, count in sorted(by_disc.items()):
-        pct = (count / total) * 100
-        print(f"  • {disc:<30} : {count:3d} ({pct:5.1f}%)")
+    for k, v in stats["by_discipline"].items():
+        pct = (v / total) * 100
+        print(f"  • {k:<30} : {v:>4} ({pct:5.1f}%)")
 
-    by_year = dict(stats["by_year"])
     print("\n[Distribution by Year]")
-    for yr, count in sorted(by_year.items()):
-        pct = (count / total) * 100
-        print(f"  • {yr}                           : {count:3d} ({pct:5.1f}%)")
+    for k, v in stats["by_year"].items():
+        pct = (v / total) * 100
+        print(f"  • {str(k):<30} : {v:>4} ({pct:5.1f}%)")
 
-    by_sec = dict(stats["by_section"])
     print("\n[Distribution by Section]")
-    for sec, count in sorted(by_sec.items()):
-        pct = (count / total) * 100
-        print(f"  • {sec:<30} : {count:3d} ({pct:5.1f}%)")
+    for k, v in stats["by_section"].items():
+        pct = (v / total) * 100
+        print(f"  • {k:<30} : {v:>4} ({pct:5.1f}%)")
 
-    pts = dict(stats["points"])
     print("\n[Point Distribution Metrics]")
     print(
-        f"  • Total exam points: {pts['total']} | Mean: {pts['mean']}p (Range: {pts['min']}p - {pts['max']}p)"
+        f"  • Total exam points: {stats['points_total']} | "
+        f"Mean: {stats['points_mean']}p (Range: {stats['points_min']}p - {stats['points_max']}p)"
     )
 
-    tm = dict(stats["text_metrics"])
     print("\n[NLP & Text Complexity Metrics]")
     print(
-        f"  • Average prompt length   : {tm['avg_cerinta_words']} words (max: {tm['max_cerinta_words']} words)"
+        f"  • Average prompt length   : {stats['avg_prompt_words']} words "
+        f"(max: {stats['max_prompt_words']} words)"
     )
     print(
-        f"  • Average rubric length   : {tm['avg_barem_words']} words (max: {tm['max_barem_words']} words)"
+        f"  • Average rubric length   : {stats['avg_rubric_words']} words "
+        f"(max: {stats['max_rubric_words']} words)"
     )
     print(
-        f"  • Items with context text : {tm['context_support_ratio']}% of total dataset"
+        f"  • Items with rubric text  : {stats['with_rubric_count']}/{total} "
+        f"({stats['with_rubric_pct']}%)"
+    )
+    print(
+        f"  • Items with context text : {stats['with_context_count']}/{total} "
+        f"({stats['with_context_pct']}%)"
     )
     print("=" * 64)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="RoBac-Eval: Dataset Exploration and Statistics"
+        description="RoBac-Eval: Dataset Statistics & Profiling CLI"
     )
     parser.add_argument(
         "--data",
         type=Path,
         default=REPO_ROOT / "data/sample.jsonl",
-        help="Path to JSONL dataset file (default: data/sample.jsonl)",
+        help="Path to JSONL dataset file (defaults to data/sample.jsonl)",
     )
     args = parser.parse_args()
-    print_summary_report(args.data)
+
+    items = load_jsonl(args.data)
+    stats = compute_statistics(items)
+    print_summary_report(stats, source_label=args.data.name)
 
 
 if __name__ == "__main__":

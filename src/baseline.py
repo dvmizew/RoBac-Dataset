@@ -1,4 +1,4 @@
-"""Baseline ML model for RoBac-Eval (Section 5: Validation Plan).
+"""Baseline ML model for RoBac-Eval.
 
 Demonstrates downstream discipline classification on exercise prompts
 using a TF-IDF vectorizer and LinearSVC classifier, with stratified
@@ -9,14 +9,8 @@ from __future__ import annotations
 
 import argparse
 import logging
-import sys
 from collections import Counter
 from pathlib import Path
-
-# Ensure repo root is on sys.path
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -27,16 +21,18 @@ from sklearn.svm import LinearSVC
 
 from src.models import load_jsonl
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
-)
+REPO_ROOT = Path(__file__).resolve().parent.parent
 logger = logging.getLogger("RoBac.Baseline")
 
 
-def train_baseline(
-    data_path: Path = REPO_ROOT / "data/sample.jsonl",
-) -> Pipeline | None:
-    """Train baseline classifier on sample dataset and report metrics."""
+def _build_pipeline() -> Pipeline:
+    return make_pipeline(
+        TfidfVectorizer(strip_accents="unicode", ngram_range=(1, 2), sublinear_tf=True),
+        LinearSVC(class_weight="balanced", fit_intercept=False),
+    )
+
+
+def _load_features(data_path: Path) -> tuple[np.ndarray, np.ndarray, Counter[str]] | None:
     items = load_jsonl(data_path)
     if not items:
         logger.warning("No items found in %s", data_path)
@@ -44,36 +40,45 @@ def train_baseline(
 
     x_train = np.asarray([it.cerinta_text.strip() for it in items])
     y_train = np.asarray([str(it.materie) for it in items])
-
     class_counts = Counter(y_train)
+    return x_train, y_train, class_counts
+
+
+def train_baseline(
+    data_path: Path = REPO_ROOT / "data/sample.jsonl",
+    run_cv: bool = True,
+) -> Pipeline | None:
+    """Train baseline classifier on dataset and optionally log CV accuracy."""
+    loaded = _load_features(data_path)
+    if loaded is None:
+        return None
+    x_train, y_train, class_counts = loaded
+
     if len(class_counts) < 2:
         logger.warning(
             "Baseline classifier requires at least 2 distinct disciplines in dataset."
         )
         return None
 
-    clf = make_pipeline(
-        TfidfVectorizer(strip_accents="unicode", ngram_range=(1, 2)),
-        LinearSVC(),
-    )
+    clf = _build_pipeline()
     clf.fit(x_train, y_train)
 
     train_acc = clf.score(x_train, y_train)
-    logger.info("Baseline classifier trained on %d samples.", len(items))
+    logger.info("Baseline classifier trained on %d samples.", len(x_train))
     logger.info("Training accuracy across disciplines: %.1f%%", train_acc * 100)
 
-    # Compute Stratified Cross-Validation if sufficient samples exist per class
-    min_count = min(class_counts.values())
-    if min_count >= 2:
-        n_splits = min(5, min_count)
-        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
-        cv_scores = cross_val_score(clf, x_train, y_train, cv=cv, scoring="accuracy")
-        logger.info(
-            "%d-Fold Stratified Cross-Validation: %.1f%% (+/- %.1f%%)",
-            n_splits,
-            cv_scores.mean() * 100,
-            cv_scores.std() * 100,
-        )
+    if run_cv:
+        min_count = min(class_counts.values())
+        if min_count >= 2:
+            n_splits = min(5, min_count)
+            cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+            cv_scores = cross_val_score(clf, x_train, y_train, cv=cv, scoring="accuracy")
+            logger.info(
+                "%d-Fold Stratified Cross-Validation: %.1f%% (+/- %.1f%%)",
+                n_splits,
+                cv_scores.mean() * 100,
+                cv_scores.std() * 100,
+            )
 
     return clf
 
@@ -81,17 +86,13 @@ def train_baseline(
 def evaluate_baseline(
     data_path: Path = REPO_ROOT / "data/sample.jsonl",
     n_splits: int = 5,
-) -> str | None:
+) -> tuple[int, str] | None:
     """Compute out-of-fold cross-validation metrics and classification report."""
-    items = load_jsonl(data_path)
-    if not items:
-        logger.warning("No items found in %s", data_path)
+    loaded = _load_features(data_path)
+    if loaded is None:
         return None
+    x_train, y_train, class_counts = loaded
 
-    x_train = np.asarray([it.cerinta_text.strip() for it in items])
-    y_train = np.asarray([str(it.materie) for it in items])
-
-    class_counts = Counter(y_train)
     min_count = min(class_counts.values()) if class_counts else 0
     if len(class_counts) < 2 or min_count < 2:
         logger.warning(
@@ -100,13 +101,11 @@ def evaluate_baseline(
         return None
 
     splits = min(n_splits, min_count)
-    clf = make_pipeline(
-        TfidfVectorizer(strip_accents="unicode", ngram_range=(1, 2)),
-        LinearSVC(),
-    )
+    clf = _build_pipeline()
     cv = StratifiedKFold(n_splits=splits, shuffle=True, random_state=42)
     y_pred = cross_val_predict(clf, x_train, y_train, cv=cv)
-    return str(classification_report(y_train, y_pred, digits=2))
+    report = str(classification_report(y_train, y_pred, digits=2, zero_division=0))
+    return splits, report
 
 
 def predict_prompt(clf: Pipeline, prompt: str) -> str:
@@ -118,6 +117,9 @@ def predict_prompt(clf: Pipeline, prompt: str) -> str:
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
+    )
     parser = argparse.ArgumentParser(
         description="RoBac-Eval: Baseline Discipline Classifier"
     )
@@ -125,29 +127,30 @@ def main() -> None:
         "--data",
         type=Path,
         default=REPO_ROOT / "data/sample.jsonl",
-        help="Path to training JSONL data (default: data/sample.jsonl)",
+        help="Path to JSONL dataset (defaults to data/sample.jsonl)",
     )
     parser.add_argument(
         "--predict",
         type=str,
         default=None,
-        help="Optional custom prompt to classify interactively",
+        help="Custom exam prompt to classify live",
     )
     parser.add_argument(
         "--eval",
         action="store_true",
-        help="Print detailed out-of-fold cross-validation classification report",
+        help="Print full stratified out-of-fold classification report",
     )
     args = parser.parse_args()
 
-    clf = train_baseline(data_path=args.data)
+    clf = train_baseline(args.data, run_cv=not args.eval)
     if clf is None:
         return
 
     if args.eval:
-        report = evaluate_baseline(data_path=args.data)
-        if report:
-            print("\n--- 5-Fold Out-of-Fold Classification Report ---")
+        eval_res = evaluate_baseline(args.data)
+        if eval_res:
+            splits, report = eval_res
+            print(f"\n--- {splits}-Fold Out-of-Fold Classification Report ---")
             print(report)
 
     if args.predict:

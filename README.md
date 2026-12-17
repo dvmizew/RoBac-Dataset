@@ -1,159 +1,117 @@
 # RoBac-Eval
 
-A structured dataset of Romanian National Baccalaureate (*Bacalaureat*) exam questions and official grading rubrics (2015–2024), parsed from PDF into JSONL format for NLP tasks, curricular topic classification, and semantic search.
+Romanian National Baccalaureate (*Bacalaureat*) exams and grading rubrics (2008-2027), extracted from official PDFs into JSONL.
 
-The full project proposal is documented in [`docs/data-proposal.md`](docs/data-proposal.md).
+- **Team:** Radu Daniel-Dumitru, Godeanu Victor, Iorga Iustin-Nicolae, Petcu Andreea-Elena
+- **Docs:** [`docs/data-proposal.md`](docs/data-proposal.md), [`docs/Dataset Datasheet.docx`](docs/Dataset%20Datasheet.docx)
 
-### Team
-- Radu Daniel-Dumitru
-- Godeanu Victor
-- Iorga Iustin-Nicolae
-- Petcu Andreea-Elena
+## Dataset
 
----
+| File | Items | Coverage | Rubrics |
+| :--- | ---: | :--- | :--- |
+| `data/robac_full.jsonl` | 4,654 | 2008-2027, 16 subjects | 4,102 with rubric (88.1%), 552 `null` |
+| `data/sample.jsonl` | 50 | Stratified sample across all 16 subjects | 50 / 50 |
+| `data/raw/` | 3,261 PDFs | 3,216 modern (2008-2027) + 45 historical Math (1895-2007) | 1,604 rubric PDFs |
 
-## Repository Structure
+Subjects covered: Mathematics, Computer Science, Romanian Literature, Physics, Chemistry, Biology, History, Geography, Logic, Psychology, Economics, Sociology, Philosophy, plus English, French, and German competency exams.
+
+## Layout
 
 ```text
-├── docs/
-│   └── data-proposal.md    # Detailed dataset proposal and specification
-├── data/
-│   ├── sample.jsonl        # 50 real sample records (Math, CS, Romanian Literature)
-│   └── raw/                # Downloaded exam PDFs (ignored by git)
-├── src/
-│   ├── crawler.py          # Download & extract utility for edu.ro & Wayback Machine
-│   ├── parser.py           # PDF text extractor, noise cleaner, and section splitter
-│   ├── models.py           # Pydantic v2 schemas (BacItem) and JSONL I/O helpers
-│   ├── baseline.py         # TF-IDF + LinearSVC baseline classifier with interactive CLI
-│   └── stats.py            # Dataset profiling and descriptive statistics utility
-├── tests/
-│   └── test_pipeline.py    # Automated unit test suite (Pydantic, regex, ML baseline)
-├── pyproject.toml          # Modern Python packaging and tool configuration
-├── requirements.txt
-└── .gitignore
+data/
+  sample.jsonl           50-item sample across all 16 subjects
+  robac_full.jsonl       Full 4,654-item dataset (built by src/parser.py)
+  raw/                   Raw PDFs (<Subject>/<Profile>/ or <year>/)
+docs/
+  data-proposal.md       Project proposal and schema
+  Dataset Datasheet.docx Dataset datasheet
+src/
+  crawler.py             Downloads PDFs from subiecte.ro (default) or edu.ro
+  parser.py              Extracts text, strips headers, pairs rubrics, writes JSONL
+  models.py              Pydantic v2 BacItem schema and JSONL I/O
+  stats.py               Prints dataset counts and text stats
+  baseline.py            TF-IDF + LinearSVC subject classifier
+tests/
+  test_pipeline.py       Unit tests
 ```
 
----
+## Setup
 
-## Installation
-
-Requires Python 3.10+:
+Python 3.10+ required:
 
 ```bash
 git clone https://github.com/dvmizew/RoBac-Dataset.git
 cd RoBac-Dataset
 
 python -m venv .venv
-source .venv/bin/activate       # On Windows: .venv\Scripts\activate
-
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-```
 
----
+# Optional: OCR for pre-2008 scanned PDFs (--include-historical)
+pip install -e ".[ocr]"
+```
 
 ## Usage
 
-### 1. Loading the Dataset (`data/sample.jsonl`)
-
-The repository includes 50 real records across 2024–2025 exam sessions:
+Load records in Python:
 
 ```python
+from pathlib import Path
 from src.models import load_jsonl
 
-items = load_jsonl("data/sample.jsonl")
-print(f"Loaded {len(items)} items")
-
-item = items[0]
-print(f"[{item.materie}] {item.sectiune} ex. {item.numar_cerinta} ({item.puncte}p)")
-print("Question:", item.cerinta_text)
-print("Rubric:", item.barem_text)
+items = load_jsonl(Path("data/sample.jsonl"))
+print(items[0].materie, items[0].puncte, items[0].cerinta_text)
 ```
 
-### 2. Crawling Official PDFs (`src/crawler.py`)
-
-The crawler queries official CNPEE endpoints (`subiecte<year>.edu.ro`), downloads discipline archives, and extracts matching statement and rubric pairs to `data/raw/<year>/`:
+Download PDFs (`subiecte.ro` by default, or `edu.ro` / Wayback Machine):
 
 ```bash
-# Default: download 2024 core disciplines (Matematica, Informatica, Romana)
 python -m src.crawler
-
-# Multi-year crawl (e.g. 2024 and 2025):
-python -m src.crawler --years 2024 2025
-
-# Target specific disciplines:
-python -m src.crawler --years 2024 --disciplines Matematica Informatica
+python -m src.crawler --source edu-ro --years 2024 2025 --disciplines Matematica Informatica
 ```
 
-### 3. Parsing and Structuring Exam Pairs (`src/parser.py`)
-
-Recursively scans `data/raw/` for statement and rubric PDF pairs, strips administrative boilerplate (institutional headers, ministry notices, timing rules), extracts discipline-specific exercises with official grading criteria, and validates records via Pydantic v2:
+Parse PDFs into JSONL:
 
 ```bash
-# Parse all downloaded PDFs in data/raw/ and export to data/sample.jsonl
 python -m src.parser
-
-# Or target a specific folder:
-python -m src.parser --raw-dir data/raw/2024
+python -m src.parser --raw-dir data/raw --output data/robac_full.jsonl
+python -m src.parser --include-historical
 ```
 
-### 4. Dataset Profiling & Statistics (`src/stats.py`)
-
-Computes descriptive statistics, discipline breakdown, and NLP text complexity metrics:
+Stats, baseline classifier, and tests:
 
 ```bash
-python -m src.stats
-```
-
-### 5. Running the Validation Baseline (`src/baseline.py`)
-
-Trains a TF-IDF + LinearSVC baseline classifier on the dataset to demonstrate downstream discipline and curricular classification (as defined in `docs/data-proposal.md` Section 5):
-
-```bash
-# Run baseline training and demo inference
-python -m src.baseline
-
-# Run 5-fold cross-validation with classification report (precision, recall, f1)
-python -m src.baseline --eval
-
-# Or classify any custom question interactively on the fly:
-python -m src.baseline --predict "Calculați derivata funcției f(x) = e^x + x^2."
-```
-
-### 6. Running Automated Tests
-
-Run the full automated unit test suite covering schema validation, regex noise cleaning, and classifier accuracy:
-
-```bash
+python -m src.stats --data data/robac_full.jsonl
+python -m src.baseline --data data/robac_full.jsonl --eval
+python -m src.baseline --data data/robac_full.jsonl --predict "Calculați derivata funcției f(x) = e^x + x^2."
 python -m unittest discover tests
 ```
 
----
+The TF-IDF + `LinearSVC` baseline predicts `materie` from `cerinta_text` (with accent stripping and an out-of-domain check) and reaches **99.9% (+/- 0.1%)** 5-fold stratified CV on `data/robac_full.jsonl` (64.0% 3-fold OOF on the 50-item sample).
 
-## Record Schema
+## Example Record
 
-Each line in the `.jsonl` dataset represents a discrete exercise mapped to its official rubric breakdown:
+From `data/sample.jsonl`:
 
 ```json
 {
-  "id": "bac_2024_iunie_matematica_mate_info_s3_ex2_a",
-  "an": 2024,
+  "id": "bac_2017_iunie_iulie_informatica_mate-info_s1_ex1",
+  "an": 2017,
   "sesiune": "iunie-iulie",
-  "materie": "Matematica",
+  "materie": "Informatica",
   "profil": "mate-info",
-  "sectiune": "Subiectul III",
-  "numar_cerinta": "2.a",
-  "context_suport": "Se consideră funcția f: R -> R, f(x) = e^x / (e^x + 1).",
-  "cerinta_text": "Arătați că integrala de la 0 la 1 din f(x) dx este egală cu ln((e + 1) / 2).",
-  "barem_text": "f(x) = (e^x + 1)' / (e^x + 1) (2p); Integrala devine [ln(e^x + 1)] evaluată de la 0 la 1 (2p); ln(e + 1) - ln(1 + 1) = ln((e + 1) / 2) (1p).",
-  "puncte": 5.0,
-  "topic_curricular": "Analiză matematică - Integrale definite"
+  "sectiune": "Subiectul I",
+  "numar_cerinta": "1",
+  "context_suport": null,
+  "cerinta_text": "Indicați o expresie C/C++ care are valoarea 1 dacă și numai dacă numărul natural memorat \nîn variabila întreagă x are exact o cifră. \n(4p.)\na.\nx%10==x\nb.\nx/10==x\nc.\nx%10==x/10\nd.\n(x%10)/10==x",
+  "barem_text": "Răspuns corect: a (4 puncte)",
+  "puncte": 4.0,
+  "topic_curricular": "Elemente de bază ale limbajului C/C++ și algoritmi"
 }
 ```
 
----
+## License
 
-## License & Data Policy
-
-- **Raw Exam PDFs:** Public domain government documents (Romanian Law 544/2001 and Law 8/1996 Art. 9).
-- **Processed Dataset:** [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
-- **Code:** MIT.
+- Official exam PDFs: public domain under Romanian Law 544/2001 and Law 8/1996, Art. 9 lit. b.
+- Processed dataset: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- Code: [MIT](LICENSE).

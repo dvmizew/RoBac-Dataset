@@ -1,184 +1,125 @@
-# Dataset Proposal: Romanian Baccalaureate Exams and Rubrics (RoBac-Eval)
+# RoBac-Eval: Dataset Proposal
 
 **Team:** Radu Daniel-Dumitru, Godeanu Victor, Iorga Iustin-Nicolae, Petcu Andreea-Elena  
-**Repository:** [https://github.com/dvmizew/RoBac-Dataset](https://github.com/dvmizew/RoBac-Dataset)  
-**Sample Data (50 real items):** [`data/sample.jsonl`](../data/sample.jsonl)
+**Repo:** https://github.com/dvmizew/RoBac-Dataset  
+**Sample:** [`data/sample.jsonl`](../data/sample.jsonl) (50 items)
 
----
+## 1. Motivation
 
-## 1. Why This Dataset?
+RoBac-Eval pairs Romanian National Baccalaureate exam problems with their official grading rubrics (*bareme*) across 16 subjects (2008-2027), stored as JSONL.
 
-### Utility and Target Users
-**RoBac-Eval** is a structured dataset pairing official Romanian National Baccalaureate (*Bacalaureat*) exam problems with their official step-by-step grading rubrics (*bareme*) from 2015 to 2024, standardized into JSONL format.
+Existing Romanian NLP datasets (LiRo, Ro-STS, CoNLL-Ro) cover news, reviews, and NER. None cover high-school math, C/C++ algorithms, or rubric-based grading. Official exams are published only as separate PDFs:
 
-Primary users and use cases:
-1. **NLP and LLM Researchers:** Benchmarking Romanian language models on sequential multi-step reasoning (high school mathematics), code understanding (C++ algorithms and pseudocode), and literary text comprehension/essay evaluation.
-2. **EdTech Developers:** Building automated tutoring and assessment tools that provide granular, rubric-aligned feedback to students rather than ungrounded free-form answers.
-3. **Teachers and Students:** Semantic search systems capable of retrieving past exam exercises by targeted skill or mathematical concept, rather than brittle keyword matching.
+1. Statements (`*_var_*.pdf`) and rubrics (`*_bar_*.pdf`) are separate files with no link between exercises and grading steps.
+2. PDFs include repeated ministry headers, rules, and page numbers.
+3. Metadata (year, session, subject, track, section, points) is buried in filenames and page headings.
 
-### Value Over Existing Datasets & Why Raw PDFs Fall Short
-Currently, **there is no public Romanian NLP dataset covering the national high school STEM or literature curriculum**:
-- Existing Romanian NLP benchmarks (LiRo, Ro-STS, CoNLL-Ro) focus on general-domain tasks: news categorization, sentiment analysis of commercial product reviews, or standard named entity recognition. None feature mathematical formulations, algorithmic problem solving, or rubric step mapping.
-- The Ministry of Education distributes exam papers exclusively as print-oriented PDFs:
-  1. *Statements and rubrics are published in separate PDF documents*, with no machine-readable linkage between a prompt and its grading steps.
-  2. *High formatting noise:* PDFs contain repeated administrative headers, institutional boilerplate, and inconsistent text flow around mathematical formulas.
-  3. *No curricular metadata:* Questions lack standardized topic tags (e.g., "Calculus - Definite Integrals", "Graph Theory - Trees").
+Who can use it:
+- **Researchers:** evaluating LLMs on Romanian math, code tracing, reading comprehension, and rubric-based grading.
+- **EdTech / students / teachers:** searching past exam problems by subject, track, year, or section and checking official point breakdowns.
 
----
+## 2. Sources, Size, and License
 
-## 2. Data Sources, License, and Size
+**Sources:**
+- `subiecte.ro` (default `--source subiecte-ro`): 2008-2027 archive across all 16 subjects (13 written subjects + English, French, German competency exams), saved in `data/raw/<Subject>/<Profile>/`.
+- `subiecte.edu.ro` + Wayback Machine (`--source edu-ro`): 2012-2026 official CNPEE ZIPs for the 13 written subjects, saved in `data/raw/<year>/`.
+- `sorinborodi.ro` (optional `--include-historical`): 45 older Mathematics PDFs (1895-2007) in `data/raw/Matematica/istoric/`, parsed with RapidOCR when enabled.
 
-- **Source:** Official public archives of the Ministry of Education / CNPEE: [http://subiecte.edu.ro](http://subiecte.edu.ro) (2015–2024 exam years across main summer sessions, autumn sessions, simulations, and official sample variants).
-- **Legal Framework & Licensing:**
-  - Raw exam materials are public interest documents under Romanian Law 544/2001 and are exempt from copyright under Romanian Copyright Law 8/1996 (Art. 9 lit. b).
-  - The processed, aligned, and annotated dataset is released under the **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** license.
-  - The crawler and parsing pipeline code is released under the **MIT License**.
-- **Approximate Size:**
-  - **250+ PDF files** downloaded (statements + corresponding rubrics).
-  - **3,000 – 4,500 structured items** across Mathematics, Computer Science, and Romanian Literature.
-  - Storage footprint: ~150 MB raw PDFs (kept locally); ~15–25 MB final `.jsonl` files.
+**Size:**
+- `data/raw/`: 3,261 PDFs (~422 MB)
+- `data/robac_full.jsonl`: 4,654 items (~9.6 MB); 4,102 (88.1%) with official rubrics, 552 (11.9%) `null`
+- `data/sample.jsonl`: 50 stratified items across all 16 subjects, all with rubrics (~181 KB)
 
----
+**License:**
+- Source PDFs: public domain under Romanian Law 544/2001 and Law 8/1996, Art. 9 lit. b.
+- Processed dataset: CC BY-SA 4.0.
+- Code: MIT.
 
-## 3. Sensitive Data and Privacy
+## 3. Privacy
 
-- **Personally Identifiable Information (PII):** **None.** The dataset contains only nationwide official exam statements and pre-established grading rubrics. It contains no student submissions, grades, school affiliations, or personal records.
-- **Git Hygiene:** Raw PDF binaries are never committed to GitHub. The `data/raw/` folder and `*.pdf` files are ignored via `.gitignore`. Only source code, metadata, and JSONL data files are tracked.
-- **Noise Cleansing:** Text extraction filters out institutional headers (*"Ministerul Educației"*, *"Centrul Național de Politici și Evaluare în Educație"*), exam timing rules, and page numbering.
+No personal data. All records come from nationwide blank exam sheets and official grading keys (no student answers, names, grades, or schools).
 
----
+## 4. Schema
 
-## 4. Data Schema and Examples
-
-Each JSONL record represents an individual problem or sub-question mapped to its official grading breakdown.
-
-### 4.1 Schema Fields
+Each JSONL line matches `BacItem` in [`src/models.py`](../src/models.py):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `id` | `string` | Unique identifier (`bac_{year}_{session}_{subject}_{profile}_{section}_{num}`) |
-| `an` | `integer` | Calendar year of the exam (e.g., `2024`) |
-| `sesiune` | `string` | Session name (`iunie-iulie`, `simulare`, `modele`, `august-septembrie`) |
-| `materie` | `string` | Exam subject (`Matematica`, `Informatica`, `Limba si literatura romana`) |
-| `profil` | `string` | Track/specialization (`mate-info`, `stiinte-ale-naturii`, `tehnologic`, `filologie`) |
-| `sectiune` | `string` | Exam section (`Subiectul I`, `Subiectul II`, `Subiectul III`) |
-| `numar_cerinta` | `string` | Exercise number or label (e.g., `1`, `2.a`, `Subiectul I.A.1`) |
-| `context_suport` | `string / null` | Optional passage, pseudocode block, or reading support text |
-| `cerinta_text` | `string` | Full problem statement |
-| `barem_text` | `string` | Official grading criteria, solution steps, and point distribution |
-| `puncte` | `float` | Allocated points according to rubric (e.g., `5.0`, `10.0`, `30.0`) |
-| `topic_curricular` | `string` | Curricular classification label (e.g., `Analiză matematică - Integrale definite`) |
+| `id` | `str` | Unique slug starting with `bac_` (no spaces) |
+| `an` | `int` | Exam year (`1880`-`2030`) |
+| `sesiune` | `str` | Session (`iunie-iulie`, `august-septembrie`, `simulare`, `modele`, `sesiunea-speciala`, `antrenament`, `model-scris`, `model-oral`, `model-ascultare`) |
+| `materie` | `str` | Subject (13 written subjects + English, French, German) |
+| `profil` | `str` | Track or variant (`mate-info`, `stiinte-ale-naturii`, `tehnologic`, `real`, `umanist`, `vocational`, `pedagogic`, `general`, `anatomie`, `vegetala-si-animala`, `organica`, `anorganica`, `teoretic`) |
+| `sectiune` | `str` | Section (`Subiectul I`-`III`, or Physics `Subiectul A`-`D`) |
+| `numar_cerinta` | `str` | Exercise label (e.g. `1`, `Subiectul I.A.1`, `S1`) |
+| `context_suport` | `str \| null` | Optional reading passage or shared setup |
+| `cerinta_text` | `str` | Cleaned problem text (min length 3) |
+| `barem_text` | `str \| null` | Official rubric text, or `null` if unavailable |
+| `puncte` | `float` | Point value (`0 < puncte <= 100`) |
+| `topic_curricular` | `str` | Topic label (min length 2) |
 
-### 4.2 Pydantic v2 Schema
+### Examples (from `data/sample.jsonl`)
 
-```python
-from pydantic import BaseModel, ConfigDict, Field
+Mathematics (2026, mate-info):
 
-
-class BacItem(BaseModel):
-    """Normalized representation of a single Baccalaureate exercise and rubric."""
-
-    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
-
-    id: str = Field(
-        ...,
-        description="Unique ID: bac_{year}_{session}_{subject}_{profile}_{section}_{num}",
-    )
-    an: int = Field(..., ge=2010, le=2030, description="Calendar year of exam")
-    sesiune: str = Field(
-        ..., description="Session (e.g., iunie-iulie, simulare, modele)"
-    )
-    materie: str = Field(
-        ..., description="Subject (e.g., Matematica, Informatica, Romana)"
-    )
-    profil: str = Field(
-        ..., description="Track (e.g., mate-info, stiinte-ale-naturii, tehnologic)"
-    )
-    sectiune: str = Field(..., description="Section (e.g., Subiectul I, Subiectul II)")
-    numar_cerinta: str = Field(..., description="Exercise label (e.g., 1, 2.a)")
-    context_suport: str | None = Field(
-        default=None, description="Optional passage or code context"
-    )
-    cerinta_text: str = Field(..., description="Problem statement")
-    barem_text: str = Field(..., description="Official grading rubric / step breakdown")
-    puncte: float = Field(..., ge=0.0, le=100.0, description="Allocated points")
-    topic_curricular: str = Field(..., description="Curricular topic label")
-```
-
-### 4.3 Concrete Examples
-
-#### Example 1: Mathematics (Calculus - Mate-Info, 2024)
 ```json
 {
-  "id": "bac_2024_iunie_matematica_mate_info_s3_ex2_a",
-  "an": 2024,
+  "id": "bac_2026_iunie_iulie_matematica_mate-info_s1_ex1",
+  "an": 2026,
   "sesiune": "iunie-iulie",
   "materie": "Matematica",
   "profil": "mate-info",
-  "sectiune": "Subiectul III",
-  "numar_cerinta": "2.a",
-  "context_suport": "Se consideră funcția f: R -> R, f(x) = e^x / (e^x + 1).",
-  "cerinta_text": "Arătați că integrala de la 0 la 1 din f(x) dx este egală cu ln((e + 1) / 2).",
-  "barem_text": "f(x) = (e^x + 1)' / (e^x + 1) (2p); Integrala devine [ln(e^x + 1)] evaluată de la 0 la 1 (2p); ln(e + 1) - ln(1 + 1) = ln((e + 1) / 2) (1p).",
+  "sectiune": "Subiectul I",
+  "numar_cerinta": "1",
+  "context_suport": null,
+  "cerinta_text": "Se consideră numărul complex \n3\nz\ni\n=\n−. Arătați că (\n)\n2\n10\nz z\ni\n+\n=\n.",
+  "barem_text": "(\n)\n(\n)(\n)\n2\n2\n3\n3\n9\nz z\ni\ni\ni\ni\n+\n=\n−\n+\n=\n−\n= \n2p \n(\n)\n9\n1\n10\n=\n−−\n=\n \n3p",
   "puncte": 5.0,
-  "topic_curricular": "Analiză matematică - Integrale definite"
+  "topic_curricular": "Algebră - Numere complexe și logaritmi"
 }
 ```
 
-#### Example 2: Computer Science (Algorithm Efficiency - C++, 2024)
+Computer Science (2017, mate-info):
+
 ```json
 {
-  "id": "bac_2024_iunie_informatica_mate_info_s3_ex3",
-  "an": 2024,
+  "id": "bac_2017_iunie_iulie_informatica_mate-info_s1_ex1",
+  "an": 2017,
   "sesiune": "iunie-iulie",
   "materie": "Informatica",
   "profil": "mate-info",
-  "sectiune": "Subiectul III",
-  "numar_cerinta": "3",
-  "context_suport": "Fișierul bac.txt conține pe prima linie cel mult 10^6 numere naturale din intervalul [0, 100]. Numerele sunt separate prin câte un spațiu.",
-  "cerinta_text": "Se cere să se afișeze pe ecran, în ordine descrescătoare, numerele distincte care apar de cel puțin două ori în fișier. Proiectați un algoritm eficient din punctul de vedere al timpului de executare și al memoriei utilizate. Descrieți algoritmul și scrieți programul C/C++.",
-  "barem_text": "Descrierea clară a metodei bazate pe vector de frecvență de dimensiune constantă 101, complexitate O(N) timp și O(1) memorie auxiliară (2p); Utilizarea corectă a fișierului și citirea valorilor (2p); Actualizarea vectorului de frecvență (2p); Parcurgerea descrescătoare de la 100 la 0 și afișarea elementelor cu frecvență >= 2 (3p); Respectarea restricțiilor de eficiență (1p).",
-  "puncte": 10.0,
-  "topic_curricular": "Eficiența algoritmilor - Vectori de frecvență"
+  "sectiune": "Subiectul I",
+  "numar_cerinta": "1",
+  "context_suport": null,
+  "cerinta_text": "Indicați o expresie C/C++ care are valoarea 1 dacă și numai dacă numărul natural memorat \nîn variabila întreagă x are exact o cifră. \n(4p.)\na.\nx%10==x\nb.\nx/10==x\nc.\nx%10==x/10\nd.\n(x%10)/10==x",
+  "barem_text": "Răspuns corect: a (4 puncte)",
+  "puncte": 4.0,
+  "topic_curricular": "Elemente de bază ale limbajului C/C++ și algoritmi"
 }
 ```
 
-#### Example 3: Romanian Literature (Argumentative Writing, 2024)
+Romanian Literature (2026, real):
+
 ```json
 {
-  "id": "bac_2024_iunie_romana_real_s1_b",
-  "an": 2024,
+  "id": "bac_2026_iunie_iulie_romana_real_s1_b",
+  "an": 2026,
   "sesiune": "iunie-iulie",
   "materie": "Limba si literatura romana",
-  "profil": "mate-info",
+  "profil": "real",
   "sectiune": "Subiectul I",
   "numar_cerinta": "Subiectul I.B",
   "context_suport": null,
-  "cerinta_text": "Redactează un text de minimum 150 de cuvinte, în care să argumentezi dacă perseverența este sau nu o calitate definitorie pentru atingerea performanței într-un domeniu, raportându-te atât la experiența personală sau culturală, cât și la fragmentul extras din volumul 'Amintiri de la Junimea' de George Panu.",
-  "barem_text": "Formularea tezei / ipotezei - 2p; Dezvoltarea primului argument raportat la textul suport - 4p; Dezvoltarea celui de-al doilea argument raportat la experiența personală/culturală - 4p; Formularea concluziei adecvate - 2p; Respectarea normelor de coerență, ortografie și punctuație - 4p; Încadrarea în limita minimă de 150 de cuvinte - 4p.",
+  "cerinta_text": "Redactează un text de minimum 150 de cuvinte, în care să argumentezi dacă pregătirea pentru un \nexamen impune sau nu renunțarea la activitățile preferate, raportându-te atât la informațiile din fragmentul \nextras din volumul Sufletul nu cunoaște distanțele. Pagini de corespondență cu familia Pillat de Pia Pillat, \ncât și la experiența personală sau culturală.  \n20 de puncte \n\nÎn redactarea textului, vei avea în vedere următoarele repere: \n– formularea unei opinii față de problematica pusă în discuție, enunțarea și dezvoltarea corespunzătoare \na două argumente adecvate opiniei și formularea unei concluzii pertinente;  \n14 puncte \n– utilizarea corectă a conectorilor în argumentare, respectarea normelor limbii literare (norme de exprimare, de \nortografie și de punctuație), așezarea în pagină, lizibilitatea, respectarea precizării privind numărul minim de cuvinte. \n \n6 puncte \n \nÎn vederea acordării punctajului, textul trebuie să dezvolte subiectul propus.",
+  "barem_text": "‒ formularea unei opinii față de problematica pusă în discuție (de exemplu: Consider că pregătirea \npentru un examen nu impune renunțarea la activitățile preferate. etc.) \n1 punct  \n– câte 2 puncte pentru enunțarea oricăror două argumente adecvate opiniei formulate: enunțare clară, \nîn concordanță cu opinia formulată – 2 p.; încercare de enunțare – 1 p. \n 2 x 2 puncte = 4 puncte \n‒ câte 2 puncte pentru dezvoltarea corespunzătoare a fiecăruia dintre cele două argumente enunțate: \ndezvoltare clară, nuanțată – 2 p.; încercare de dezvoltare, schematism – 1 p.  2 x 2 puncte = 4 puncte \n‒ valorificarea textului în dezvoltarea oricărui argument – 3 p./simpla citare a unor secvențe din text – 1 p.; raportarea \nla experiența personală sau culturală în dezvoltarea oricărui argument – 1 p.  \n3 puncte + 1 punct = 4 puncte \n‒ formularea unei concluzii pertinente  \n 1 punct \n‒ utilizarea corectă a conectorilor în argumentare: utilizare adecvată – 2 p.; utilizare parțial adecvată – 1 p.  2 puncte \n‒ respectarea normelor limbii literare (0-1 greșeli lexicale sau morfo-sintactice – 1 p.; 2 sau mai multe greșeli – 0 p.)  \n\n1 punct \n– respectarea normelor de ortografie și de punctuație (0-1 greșeli ortografice și de punctuație – 1 p.; 2 sau mai multe \ngreșeli – 0 p.)   \n1 punct \n‒ așezarea în pagină, lizibilitatea  \n1 punct \n‒ respectarea precizării privind numărul minim de cuvinte  \n1 punct \nÎn vederea acordării punctajului, textul trebuie să dezvolte subiectul propus.",
   "puncte": 20.0,
   "topic_curricular": "Redactare - Text argumentativ"
 }
 ```
 
----
+## 5. Validation
 
-## 5. Validation Plan
-
-We demonstrate the dataset's utility through two downstream tasks:
-
-1. **Curricular Topic & Discipline Classification:**
-   - Automatically predicting the subject and topic from the exercise text (`cerinta_text` + `context_suport`).
-   - Standard baseline implemented in [`src/baseline.py`](../src/baseline.py) using TF-IDF + `LinearSVC` with 100% precision across unseen test prompts.
-   - For the full release, this baseline will be compared against fine-tuned Romanian Transformer models (`Romanian-BERT` / `RoRoBERTa`) on temporal out-of-distribution splits.
-
-2. **Semantic Similarity Search for Exam Problems:**
-   - Building a dense vector retrieval index using sentence embeddings (`multilingual-e5` or Ro-BERT).
-   - Allows users to query a problem formulation and retrieve structurally similar past exam questions, benchmarked against lexical search (BM25).
-
----
-
-## 6. Real Data Sample
-
-A verifiable sample of **50 real items** across Mathematics, Computer Science, and Romanian Literature is included directly in the repository at:  
-[`data/sample.jsonl`](../data/sample.jsonl)
+1. **Baseline classifier (`src/baseline.py`):** TF-IDF (`strip_accents="unicode"`, 1-2 n-grams, `sublinear_tf=True`) + balanced `LinearSVC` predicting `materie` from `cerinta_text`, with an out-of-domain vocabulary check.
+   - `data/robac_full.jsonl` (4,654 items, 16 subjects): **99.9% (+/- 0.1%)** 5-fold stratified CV accuracy.
+   - `data/sample.jsonl` (50 items, 3-5 per class): **64.0%** 3-fold out-of-fold accuracy.
+2. **Next steps:** year-based train/val/test split, LaTeX reconstruction for math formulas, and LLM grading evaluation against `barem_text`.
