@@ -12,6 +12,7 @@ import logging
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -27,32 +28,30 @@ logger = logging.getLogger("RoBac.Baseline")
 
 
 def _build_pipeline() -> Pipeline:
-    features = FeatureUnion(
-        [
-            (
-                "word",
-                TfidfVectorizer(
-                    strip_accents="unicode",
-                    ngram_range=(1, 2),
-                    sublinear_tf=True,
-                    token_pattern=r"(?u)\b\w[\w+]*\b",
-                ),
+    transformers: list[tuple[str, Any]] = [
+        (
+            "word",
+            TfidfVectorizer(
+                strip_accents="unicode",
+                ngram_range=(1, 2),
+                sublinear_tf=True,
+                token_pattern=r"(?u)\b\w[\w+]*\b",
             ),
-            (
-                "char",
-                TfidfVectorizer(
-                    strip_accents="unicode",
-                    analyzer="char_wb",
-                    ngram_range=(3, 5),
-                    sublinear_tf=True,
-                    min_df=2,
-                ),
+        ),
+        (
+            "char",
+            TfidfVectorizer(
+                strip_accents="unicode",
+                analyzer="char_wb",
+                ngram_range=(3, 5),
+                sublinear_tf=True,
+                min_df=2,
             ),
-        ]
-    )
+        ),
+    ]
     return Pipeline(
         [
-            ("features", features),
+            ("features", FeatureUnion(transformers)),
             ("clf", MultinomialNB(alpha=0.1)),
         ]
     )
