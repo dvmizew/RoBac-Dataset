@@ -498,6 +498,77 @@ async def crawl_subiecte_ro(
         return n_var, n_bar
 
 
+def _classify_eb_entry(entry_path: str) -> tuple[str, str]:
+    """Map an E_b archive PDF path to (Discipline, Profile)."""
+    low = entry_path.lower()
+    if "maghiara" in low:
+        prof = "umanist" if "uman" in low else "real"
+        return "Limba si literatura maghiara", prof
+    if "germana" in low:
+        return "Limba si literatura germana materna", "general"
+    if "sarba" in low:
+        return "Limba si literatura sarba", "general"
+    if "slovaca" in low:
+        return "Limba si literatura slovaca", "general"
+    if "croata" in low:
+        return "Limba si literatura croata", "general"
+    if "turca" in low:
+        return "Limba si literatura turca", "general"
+    if "ucraineana" in low:
+        return "Limba si literatura ucraineana", "general"
+    if "italiana" in low:
+        return "Limba si literatura italiana materna", "general"
+    if "cultura_spaniola" in low or "spaniola" in low:
+        return "Cultura spaniola", "bilingv"
+    return "Bacalaureat francofon DNL", "dnl"
+
+
+def crawl_eb_edu_ro(
+    years: list[int],
+    raw_root: Path = REPO_ROOT / "data/raw",
+) -> int:
+    """Download all Proba E.b (mother tongues, Spanish culture, Francophone DNL) pairs."""
+    saved = 0
+    with httpx.Client(follow_redirects=True, timeout=40.0) as client:
+        for year in years:
+            zips = find_matching_zip_urls(client, year)
+            eb_zips = [z for z in zips if "e_b" in z.lower() or "eb_" in z.lower()]
+            for z_url in eb_zips:
+                logger.info("[%d - E_b] Downloading %s", year, z_url.split("/")[-1])
+                try:
+                    resp = client.get(z_url, timeout=40.0)
+                    if resp.status_code != 200:
+                        continue
+                    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+                except (httpx.HTTPError, OSError, zipfile.BadZipFile) as exc:
+                    logger.warning("[%d - E_b] Failed %s: %s", year, z_url, exc)
+                    continue
+
+                with zf as z:
+                    name_map = {n.lower(): n for n in z.namelist()}
+                    for name in z.namelist():
+                        low = name.lower()
+                        base = Path(low).name
+                        if not base.endswith(".pdf") or "var_" not in base:
+                            continue
+                        bar_entry = _find_rubric_in_zip(low, name_map)
+                        if not bar_entry:
+                            continue
+                        materie, profil = _classify_eb_entry(name)
+                        out_dir = raw_root / materie / profil
+                        out_dir.mkdir(parents=True, exist_ok=True)
+                        # Prefix year if missing from filename
+                        var_name = Path(name).name
+                        bar_name = Path(bar_entry).name
+                        if str(year) not in var_name:
+                            var_name = f"{year}_{var_name}"
+                            bar_name = f"{year}_{bar_name}"
+                        (out_dir / var_name).write_bytes(z.read(name))
+                        (out_dir / bar_name).write_bytes(z.read(bar_entry))
+                        saved += 1
+    return saved
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
@@ -505,7 +576,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="RoBac-Eval: Multi-Year Exam Crawler")
     parser.add_argument(
         "--source",
-        choices=["subiecte-ro", "edu-ro"],
+        choices=["subiecte-ro", "edu-ro", "eb-edu-ro"],
         default="subiecte-ro",
         help="Archive source to crawl (defaults to subiecte-ro for 2008-2027 full coverage)",
     )
@@ -534,6 +605,12 @@ def main() -> None:
         print(f"Crawling full archive (2008-2027) from subiecte.ro into {args.output_dir}...")
         n_var, n_bar = asyncio.run(crawl_subiecte_ro(raw_root=args.output_dir))
         print(f"\n[DONE] subiecte.ro crawl complete: {n_var} statements, {n_bar} rubrics.")
+        return
+
+    if args.source == "eb-edu-ro":
+        print(f"Crawling Proba E.b archives for years {args.years} into {args.output_dir}...")
+        n_pairs = crawl_eb_edu_ro(years=args.years, raw_root=args.output_dir)
+        print(f"\n[DONE] Proba E.b crawl complete: {n_pairs} statement/rubric pairs.")
         return
 
     print(

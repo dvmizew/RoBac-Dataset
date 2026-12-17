@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -109,9 +110,15 @@ def evaluate_baseline(
 
 
 def predict_prompt(clf: Pipeline, prompt: str) -> str:
-    """Predict discipline with out-of-domain keyword vocabulary check."""
+    """Predict discipline with out-of-domain vocabulary and margin check."""
+    if not prompt.strip():
+        return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)"
     vec = clf.named_steps["tfidfvectorizer"].transform([prompt])
     if vec.nnz == 0:
+        return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)"
+    scores = clf.decision_function([prompt])
+    max_score = float(np.max(scores))
+    if max_score < -0.5 or (vec.nnz <= 4 and max_score < 0.0):
         return "Incert / Out-of-Domain (Niciun termen recunoscut din programa)"
     return str(clf.predict([prompt])[0])
 
@@ -142,7 +149,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    clf = train_baseline(args.data, run_cv=not args.eval)
+    try:
+        clf = train_baseline(args.data, run_cv=not args.eval)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
     if clf is None:
         return
 
@@ -153,7 +164,7 @@ def main() -> None:
             print(f"\n--- {splits}-Fold Out-of-Fold Classification Report ---")
             print(report)
 
-    if args.predict:
+    if args.predict is not None:
         pred = predict_prompt(clf, args.predict)
         print("\n--- Live Custom Prediction ---")
         print(f"Prompt    : '{args.predict}'")

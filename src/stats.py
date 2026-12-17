@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -138,7 +139,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    items = load_jsonl(args.data)
+    try:
+        items = load_jsonl(args.data)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
     stats = compute_statistics(items)
     print_summary_report(stats, source_label=args.data.name)
 

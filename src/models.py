@@ -35,6 +35,16 @@ class Discipline(_StrValueEnum):
     ENGLEZA = "Limba engleza"
     FRANCEZA = "Limba franceza"
     GERMANA = "Limba germana"
+    MAGHIARA_MATERNA = "Limba si literatura maghiara"
+    GERMANA_MATERNA = "Limba si literatura germana materna"
+    SARBA_MATERNA = "Limba si literatura sarba"
+    SLOVACA_MATERNA = "Limba si literatura slovaca"
+    CROATA_MATERNA = "Limba si literatura croata"
+    TURCA_MATERNA = "Limba si literatura turca"
+    UCRAINEANA_MATERNA = "Limba si literatura ucraineana"
+    ITALIANA_MATERNA = "Limba si literatura italiana materna"
+    CULTURA_SPANIOLA = "Cultura spaniola"
+    BAC_FRANCOFON_DNL = "Bacalaureat francofon DNL"
 
 
 class ExamSection(_StrValueEnum):

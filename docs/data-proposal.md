@@ -2,11 +2,11 @@
 
 **Team:** Radu Daniel-Dumitru, Godeanu Victor, Iorga Iustin-Nicolae, Petcu Andreea-Elena  
 **Repo:** https://github.com/dvmizew/RoBac-Dataset  
-**Sample:** [`data/sample.jsonl`](../data/sample.jsonl) (50 items)
+**Sample:** [`data/sample.jsonl`](../data/sample.jsonl) (52 items)
 
 ## 1. Motivation
 
-RoBac-Eval pairs Romanian National Baccalaureate exam problems with their official grading rubrics (*bareme*) across 16 subjects (2008-2027), stored as JSONL.
+RoBac-Eval pairs Romanian National Baccalaureate exam problems with their official grading rubrics (*bareme*) across 26 subjects (2008-2027), stored as JSONL.
 
 Existing Romanian NLP datasets (LiRo, Ro-STS, CoNLL-Ro) cover news, reviews, and NER. None cover high-school math, C/C++ algorithms, or rubric-based grading. Official exams are published only as separate PDFs:
 
@@ -21,14 +21,14 @@ Who can use it:
 ## 2. Sources, Size, and License
 
 **Sources:**
-- `subiecte.ro` (default `--source subiecte-ro`): 2008-2027 archive across all 16 subjects (13 written subjects + English, French, German competency exams), saved in `data/raw/<Subject>/<Profile>/`.
-- `subiecte.edu.ro` + Wayback Machine (`--source edu-ro`): 2012-2026 official CNPEE ZIPs for the 13 written subjects, saved in `data/raw/<year>/`.
+- `subiecte.ro` (default `--source subiecte-ro`): 2008-2027 archive across 16 core subjects (13 written subjects + English, French, German competency exams), saved in `data/raw/<Subject>/<Profile>/`.
+- `subiecte.edu.ro` + Wayback Machine (`--source edu-ro`, `--source eb-edu-ro`): 2012-2026 official CNPEE ZIPs for the 13 written subjects, Proba E.b mother tongues (Hungarian, German, Serbian, Slovak, Croatian, Turkish, Ukrainian, Italian), Spanish Culture, and Francophone DNL.
 - `sorinborodi.ro` (optional `--include-historical`): 45 older Mathematics PDFs (1895-2007) in `data/raw/Matematica/istoric/`, parsed with RapidOCR when enabled.
 
 **Size:**
-- `data/raw/`: 3,261 PDFs (~422 MB)
-- `data/robac_full.jsonl`: 4,654 items (~9.6 MB); 4,102 (88.1%) with official rubrics, 552 (11.9%) `null`
-- `data/sample.jsonl`: 50 stratified items across all 16 subjects, all with rubrics (~181 KB)
+- `data/raw/`: 3,501 PDFs (~460 MB)
+- `data/robac_full.jsonl`: 5,548 items (~15 MB); 5,357 (96.6%) with official rubrics, 191 (3.4%) `null`
+- `data/sample.jsonl`: 52 balanced items (2 per subject across all 26 subjects), all with rubrics
 
 **License:**
 - Source PDFs: public domain under Romanian Law 544/2001 and Law 8/1996, Art. 9 lit. b.
@@ -48,7 +48,7 @@ Each JSONL line matches `BacItem` in [`src/models.py`](../src/models.py):
 | `id` | `str` | Unique slug starting with `bac_` (no spaces) |
 | `an` | `int` | Exam year (`1880`-`2030`) |
 | `sesiune` | `str` | Session (`iunie-iulie`, `august-septembrie`, `simulare`, `modele`, `sesiunea-speciala`, `antrenament`, `model-scris`, `model-oral`, `model-ascultare`) |
-| `materie` | `str` | Subject (13 written subjects + English, French, German) |
+| `materie` | `str` | Subject (26 disciplines: 13 core written + 3 foreign languages + 8 mother tongues + Spanish Culture + Francophone DNL) |
 | `profil` | `str` | Track or variant (`mate-info`, `stiinte-ale-naturii`, `tehnologic`, `real`, `umanist`, `vocational`, `pedagogic`, `general`, `anatomie`, `vegetala-si-animala`, `organica`, `anorganica`, `teoretic`) |
 | `sectiune` | `str` | Section (`Subiectul I`-`III`, or Physics `Subiectul A`-`D`) |
 | `numar_cerinta` | `str` | Exercise label (e.g. `1`, `Subiectul I.A.1`, `S1`) |
@@ -72,8 +72,8 @@ Mathematics (2026, mate-info):
   "sectiune": "Subiectul I",
   "numar_cerinta": "1",
   "context_suport": null,
-  "cerinta_text": "Se consideră numărul complex \n3\nz\ni\n=\n−. Arătați că (\n)\n2\n10\nz z\ni\n+\n=\n.",
-  "barem_text": "(\n)\n(\n)(\n)\n2\n2\n3\n3\n9\nz z\ni\ni\ni\ni\n+\n=\n−\n+\n=\n−\n= \n2p \n(\n)\n9\n1\n10\n=\n−−\n=\n \n3p",
+  "cerinta_text": "Se consideră numărul complex z = 3 − i . Arătați că z (z + 2i) = 10.",
+  "barem_text": "z (z + 2i) = (3 − i)(3 + i) = 9 − i^2 = 2p\n= 9 −−(1) =10 3p",
   "puncte": 5.0,
   "topic_curricular": "Algebră - Numere complexe și logaritmi"
 }
@@ -120,6 +120,5 @@ Romanian Literature (2026, real):
 ## 5. Validation
 
 1. **Baseline classifier (`src/baseline.py`):** TF-IDF (`strip_accents="unicode"`, 1-2 n-grams, `sublinear_tf=True`) + balanced `LinearSVC` predicting `materie` from `cerinta_text`, with an out-of-domain vocabulary check.
-   - `data/robac_full.jsonl` (4,654 items, 16 subjects): **99.9% (+/- 0.1%)** 5-fold stratified CV accuracy.
-   - `data/sample.jsonl` (50 items, 3-5 per class): **64.0%** 3-fold out-of-fold accuracy.
-2. **Next steps:** year-based train/val/test split, LaTeX reconstruction for math formulas, and LLM grading evaluation against `barem_text`.
+   - `data/robac_full.jsonl` (5,548 items, 26 subjects): **100.0% (+/- 0.1%)** 5-fold stratified CV accuracy.
+2. **Next steps:** year-based train/val/test split, LaTeX reconstruction for multi-line matrices/integrals, and LLM grading evaluation against `barem_text`.

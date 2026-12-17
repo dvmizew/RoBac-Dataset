@@ -9,18 +9,18 @@ Romanian National Baccalaureate (*Bacalaureat*) exams and grading rubrics (2008-
 
 | File | Items | Coverage | Rubrics |
 | :--- | ---: | :--- | :--- |
-| `data/robac_full.jsonl` | 4,654 | 2008-2027, 16 subjects | 4,102 with rubric (88.1%), 552 `null` |
-| `data/sample.jsonl` | 50 | Stratified sample across all 16 subjects | 50 / 50 |
-| `data/raw/` | 3,261 PDFs | 3,216 modern (2008-2027) + 45 historical Math (1895-2007) | 1,604 rubric PDFs |
+| `data/robac_full.jsonl` | 5,548 | 2008-2027, 26 subjects | 5,357 with rubric (96.6%), 191 `null` |
+| `data/sample.jsonl` | 52 | Balanced sample (2 per subject across all 26 subjects) | 52 / 52 |
+| `data/raw/` | 3,501 PDFs | 3,456 modern (2008-2027) + 45 historical Math (1895-2007) | 1,725 rubric PDFs |
 
-Subjects covered: Mathematics, Computer Science, Romanian Literature, Physics, Chemistry, Biology, History, Geography, Logic, Psychology, Economics, Sociology, Philosophy, plus English, French, and German competency exams.
+Subjects covered: Mathematics, Computer Science, Romanian Literature, Physics, Chemistry, Biology, History, Geography, Logic, Psychology, Economics, Sociology, Philosophy, English/French/German competency exams, plus Proba E.b mother tongues (Hungarian, German, Serbian, Slovak, Croatian, Turkish, Ukrainian, Italian), Spanish Culture, and Francophone DNL.
 
 ## Layout
 
 ```text
 data/
-  sample.jsonl           50-item sample across all 16 subjects
-  robac_full.jsonl       Full 4,654-item dataset (built by src/parser.py)
+  sample.jsonl           52-item balanced sample across all 26 subjects
+  robac_full.jsonl       Full 5,548-item dataset (built by src/parser.py)
   raw/                   Raw PDFs (<Subject>/<Profile>/ or <year>/)
 docs/
   data-proposal.md       Project proposal and schema
@@ -68,6 +68,7 @@ Download PDFs (`subiecte.ro` by default, or `edu.ro` / Wayback Machine):
 ```bash
 python -m src.crawler
 python -m src.crawler --source edu-ro --years 2024 2025 --disciplines Matematica Informatica
+python -m src.crawler --source eb-edu-ro --years 2024 2025 2026
 ```
 
 Parse PDFs into JSONL:
@@ -87,7 +88,7 @@ python -m src.baseline --data data/robac_full.jsonl --predict "Calculați deriva
 python -m unittest discover tests
 ```
 
-The TF-IDF + `LinearSVC` baseline predicts `materie` from `cerinta_text` (with accent stripping and an out-of-domain check) and reaches **99.9% (+/- 0.1%)** 5-fold stratified CV on `data/robac_full.jsonl` (64.0% 3-fold OOF on the 50-item sample).
+The TF-IDF + `LinearSVC` baseline predicts `materie` from `cerinta_text` (with accent stripping and an out-of-domain check) and reaches **100.0% (+/- 0.1%)** 5-fold stratified CV on `data/robac_full.jsonl`.
 
 ## Example Record
 

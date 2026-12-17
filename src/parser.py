@@ -1,8 +1,8 @@
 """PDF extraction, noise cleaning, and rubric alignment parser for RoBac-Eval.
 
-Supports all 16 Romanian Baccalaureate disciplines organized under
-data/raw/<Discipline>/<Profile>/, with RapidOCR fallback for scanned
-historical PDFs and strict Pydantic v2 validation.
+Supports all 26 Romanian Baccalaureate disciplines organized under
+data/raw/<Discipline>/<Profile>/, with coordinate-based formula reconstruction,
+RapidOCR fallback for scanned historical PDFs, and strict Pydantic v2 validation.
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ import argparse
 import hashlib
 import logging
 import re
+import statistics
+import sys
 from pathlib import Path
 
 import pymupdf
@@ -32,7 +34,109 @@ DIACRITIC_TRANSLATION = str.maketrans(
         "ń": "ț",
         "ã": "ă",
         "Ã": "Ă",
+        # Windows/Adobe Symbol font Private Use Area glyphs (0xF0xx, 0xF8xx)
+        "\uf028": "(",
+        "\uf029": ")",
+        "\uf02b": "+",
+        "\uf02d": "−",
+        "\uf03c": "<",
+        "\uf03d": "=",
+        "\uf03e": ">",
+        "\uf040": "≅",
+        "\uf041": "A",
+        "\uf044": "Δ",
+        "\uf046": "Φ",
+        "\uf053": "Σ",
+        "\uf057": "Ω",
+        "\uf05b": "[",
+        "\uf05d": "]",
+        "\uf061": "α",
+        "\uf062": "β",
+        "\uf064": "δ",
+        "\uf065": "ε",
+        "\uf066": "φ",
+        "\uf067": "γ",
+        "\uf068": "η",
+        "\uf06c": "λ",
+        "\uf06d": "μ",
+        "\uf06e": "ν",
+        "\uf06f": "°",
+        "\uf070": "π",
+        "\uf071": "θ",
+        "\uf072": "ρ",
+        "\uf073": "σ",
+        "\uf074": "τ",
+        "\uf075": "",
+        "\uf077": "ω",
+        "\uf07b": "{",
+        "\uf07d": "}",
+        "\uf0a1": "ℝ",
+        "\uf0a2": "′",
+        "\uf0a3": "≤",
+        "\uf0a5": "∞",
+        "\uf0ab": "↔",
+        "\uf0ac": "←",
+        "\uf0ae": "→",
+        "\uf0b0": "°",
+        "\uf0b1": "±",
+        "\uf0b3": "≥",
         "\uf0b7": "•",
+        "\uf0b9": "≠",
+        "\uf0bb": "≈",
+        "\uf0be": "",
+        "\uf0c6": "∅",
+        "\uf0c7": "∩",
+        "\uf0c8": "∪",
+        "\uf0cc": "⊂",
+        "\uf0cd": "⊆",
+        "\uf0ce": "∈",
+        "\uf0cf": "∉",
+        "\uf0d6": "√",
+        "\uf0d7": "×",
+        "\uf0db": "⇔",
+        "\uf0de": "⇒",
+        "\uf0df": "←",
+        "\uf0ef": "",
+        "\uf0f2": "∫",
+        "\uf8f4": "",
+        # Extensible tall delimiters (top -> delimiter, middle/bottom extenders -> empty)
+        "\uf0e6": "(",
+        "\uf0e7": "",
+        "\uf0e8": "",
+        "\uf0f6": ")",
+        "\uf0f7": "",
+        "\uf0f8": "",
+        "\uf0e9": "[",
+        "\uf0ea": "",
+        "\uf0eb": "",
+        "\uf0f9": "]",
+        "\uf0fa": "",
+        "\uf0fb": "",
+        "\uf0ec": "{",
+        "\uf0ed": "",
+        "\uf0ee": "",
+        "\uf0fc": "}",
+        "\uf0fd": "",
+        "\uf0fe": "",
+        "\uf8eb": "(",
+        "\uf8ec": "",
+        "\uf8ed": "",
+        "\uf8f6": ")",
+        "\uf8f7": "",
+        "\uf8f8": "",
+        "\uf8ee": "[",
+        "\uf8ef": "",
+        "\uf8f0": "",
+        "\uf8f9": "]",
+        "\uf8fa": "",
+        "\uf8fb": "",
+        "\uf8f1": "{",
+        "\uf8f2": "",
+        "\uf8f3": "",
+        "\uf8fc": "}",
+        "\uf8fd": "",
+        "\uf8fe": "",
+        "\uf8e7": "",
     }
 )
 
@@ -81,6 +185,8 @@ VALID_PROFILES = {
     "vegetala-si-animala",
     "general",
     "istoric",
+    "dnl",
+    "bilingv",
 }
 
 SECTION_PATTERNS: list[tuple[str, str, str]] = [
@@ -92,12 +198,12 @@ SECTION_PATTERNS: list[tuple[str, str, str]] = [
     (
         "Subiectul II",
         "s2",
-        r"SUBIECTUL\s+(?:al\s+)?II(?:-lea)?\b.*?\n(.*?)(?=SUBIECTUL\s+(?:al\s+)?III|\Z)",
+        r"SUBIECTUL\s+(?:al\s+)?II(?:\s*[-–—48]\s*lea)?\b.*?\n(.*?)(?=SUBIECTUL\s+(?:al\s+)?III+|\Z)",
     ),
     (
         "Subiectul III",
         "s3",
-        r"SUBIECTUL\s+(?:al\s+)?III(?:-lea)?\b.*?\n(.*?)\Z",
+        r"SUBIECTUL\s+(?:al\s+)?III+(?:\s*[-–—48]\s*lea)?\b.*?\n(.*?)\Z",
     ),
 ]
 
@@ -118,34 +224,394 @@ def _get_ocr_engine() -> object | None:
     return _OCR_ENGINE
 
 
-def clean_institutional_noise(text: str) -> str:
+def clean_institutional_noise(text: str, keep_varianta: bool = False) -> str:
     """Normalize legacy Romanian diacritics and strip institutional boilerplate."""
     cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
     cleaned = cleaned.translate(DIACRITIC_TRANSLATION)
     cleaned = cleaned.replace("ﬁ", "fi").replace("ﬂ", "fl")
     for pat in INSTITUTIONAL_NOISE_PATTERNS:
+        if keep_varianta and "Varianta" in pat:
+            continue
         cleaned = re.sub(pat, "", cleaned, flags=re.IGNORECASE)
     return re.sub(r"\n\s*\n\s*\n+", "\n\n", cleaned).strip()
 
 
-def extract_pdf_text(pdf_path: Path) -> str:
-    """Extract raw text from PDF using PyMuPDF, with RapidOCR fallback for scans."""
-    with pymupdf.open(pdf_path) as doc:
-        text = "\n".join(str(doc[i].get_text("text")) for i in range(len(doc)))
+def _append_script(base: str, marker: str, part: str) -> str:
+    """Append or merge a superscript (^) or subscript (_) onto the previous token."""
+    escaped = re.escape(marker)
+    m_braced = re.search(rf"{escaped}\{{([^{{}}]+)\}}$", base)
+    if m_braced:
+        merged = m_braced.group(1) + part
+        return base[: m_braced.start()] + f"{marker}{{{merged}}}"
+    m_single = re.search(rf"{escaped}([^\s^{{}}_])$", base)
+    if m_single:
+        merged = m_single.group(1) + part
+        return base[: m_single.start()] + f"{marker}{{{merged}}}"
+    return base + (f"{marker}{{{part}}}" if len(part) > 1 else f"{marker}{part}")
 
-        if len(text.strip()) < 40 and len(doc) <= 5:
-            ocr = _get_ocr_engine()
-            if ocr is not None:
-                ocr_pages: list[str] = []
-                for i in range(len(doc)):
-                    pix = doc[i].get_pixmap(dpi=200)
-                    res, _ = ocr(pix.tobytes("png"))  # type: ignore[operator]
-                    if res:
-                        ocr_pages.append("\n".join(str(line[1]) for line in res))
-                if ocr_pages:
-                    text = "\n".join(ocr_pages)
 
-    return clean_institutional_noise(text)
+def _is_math_stack_candidate(text: str) -> bool:
+    """Return True if a span looks like a short math numerator/denominator rather than prose."""
+    if not text or len(text) > 18:
+        return False
+    # Reject normal Romanian/foreign prose words (>= 5 letters) unless math keywords
+    words = re.findall(r"[a-zA-ZăâîșțĂÂÎȘȚ]{5,}", text)
+    math_kw = {"sin", "cos", "lim", "log", "arcsin", "arccos", "arctg", "const", "det"}
+    return not any(w.lower() not in math_kw for w in words)
+
+
+def _recover_font_diacritics(doc: pymupdf.Document, page_idx: int) -> dict[tuple[str, int], str]:
+    """Recover missing U+0218-U+021B (Ș/ș/Ț/ț) from broken PDF ToUnicode CMaps.
+
+    In some 2014-2015 CNPEE Word->PDF exports, subset TrueType fonts omit
+    scommaaccent/tcommaaccent from /ToUnicode, causing PyMuPDF to emit raw
+    control codes (0x01-0x1f). Because ț/ș share exact advance widths with
+    t/s (and Ț/Ș with T/S) within the same font, comparing unmapped codes'
+    widths in /Widths against the font's own mapped s/t/S/T widths recovers
+    the original Romanian diacritics deterministically.
+    """
+    mapping: dict[tuple[str, int], str] = {}
+    for f in doc.get_page_fonts(page_idx):
+        xref, base_font = int(f[0]), str(f[3])
+        obj = doc.xref_object(xref)
+        if "/ToUnicode" not in obj or "/Widths" not in obj or "/FirstChar" not in obj:
+            continue
+        fc_m = re.search(r"/FirstChar\s+(\d+)", obj)
+        tu_m = re.search(r"/ToUnicode\s+(\d+)\s+0\s+R", obj)
+        w_m = re.search(r"/Widths\s*\[([^\]]+)\]", obj, re.DOTALL)
+        if not (fc_m and tu_m and w_m):
+            continue
+        first_char = int(fc_m.group(1))
+        widths = [int(float(x)) for x in w_m.group(1).split()]
+        cmap_bytes = doc.xref_stream(int(tu_m.group(1)))
+        if not cmap_bytes:
+            continue
+        cmap = cmap_bytes.decode("latin1", errors="ignore")
+        mapped: dict[int, str] = {}
+        for a, b, u in re.findall(
+            r"<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>", cmap
+        ):
+            start, end, u0 = int(a, 16), int(b, 16), int(u, 16)
+            for code in range(start, end + 1):
+                mapped[code] = chr(u0 + (code - start))
+        for a, u in re.findall(r"<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>", cmap):
+            if len(a) <= 2 and len(u) == 4:
+                mapped.setdefault(int(a, 16), chr(int(u, 16)))
+
+        ref_widths: dict[str, int] = {}
+        for code, ch in mapped.items():
+            if ch in ("t", "s", "T", "S"):
+                idx = code - first_char
+                if 0 <= idx < len(widths):
+                    ref_widths[ch] = widths[idx]
+        if not ("t" in ref_widths and "s" in ref_widths):
+            continue
+
+        short_font = base_font.split("+", 1)[-1]
+        for code in range(first_char, min(first_char + len(widths), 0x20)):
+            if code in mapped or code in (0x09, 0x0A, 0x0D):
+                continue
+            w = widths[code - first_char]
+            recovered: str | None = None
+            if w == ref_widths["t"]:
+                recovered = "ț"
+            elif w == ref_widths["s"]:
+                recovered = "ș"
+            elif "T" in ref_widths and w == ref_widths["T"]:
+                recovered = "Ț"
+            elif "S" in ref_widths and w == ref_widths["S"]:
+                recovered = "Ș"
+            if recovered:
+                mapping[(base_font, code)] = recovered
+                mapping[(short_font, code)] = recovered
+    return mapping
+
+
+def extract_page_layout(page: pymupdf.Page) -> str:
+    """Reconstruct readable text and inline math formulas from PDF span coordinates.
+
+    Groups spans by visual baseline (y-center) so Equation Editor / MathType
+    operators, superscripts, subscripts, and simple stacked fractions stay
+    inline instead of breaking across vertical newlines.
+    """
+    data = page.get_text("dict")
+    has_ctrl = any(
+        re.search(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", str(span.get("text", "")))
+        for block in data.get("blocks", [])
+        if block.get("type") == 0
+        for line in block.get("lines", [])
+        for span in line.get("spans", [])
+    )
+    font_map = (
+        _recover_font_diacritics(page.parent, page.number)
+        if has_ctrl and page.parent is not None
+        else {}
+    )
+    spans: list[dict[str, float | str | bool]] = []
+    for block in data.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            for span in line.get("spans", []):
+                raw = str(span.get("text", ""))
+                if font_map and re.search(r"[\x01-\x08\x0b\x0c\x0e-\x1f]", raw):
+                    sp_font = str(span.get("font", ""))
+                    short_sp_font = sp_font.split("+", 1)[-1]
+                    raw = "".join(
+                        font_map.get((sp_font, ord(ch)))
+                        or font_map.get((short_sp_font, ord(ch)))
+                        or ch
+                        for ch in raw
+                    )
+                raw = raw.translate(DIACRITIC_TRANSLATION)
+                if not raw.strip():
+                    continue
+                x0, y0, x1, y1 = span["bbox"]
+                spans.append(
+                    {
+                        "text": raw.strip(),
+                        "lead_sp": raw[0].isspace(),
+                        "trail_sp": raw[-1].isspace(),
+                        "x0": float(x0),
+                        "y0": float(y0),
+                        "x1": float(x1),
+                        "y1": float(y1),
+                        "yc": (float(y0) + float(y1)) / 2.0,
+                        "size": float(span.get("size", 11.0)),
+                    }
+                )
+    if not spans:
+        return ""
+
+    spans.sort(key=lambda s: (float(s["yc"]), float(s["x0"])))
+
+    rows: list[list[dict[str, float | str | bool]]] = []
+    row_ycs: list[float] = []
+    for sp in spans:
+        best_idx = -1
+        best_dist = 999.0
+        sp_yc = float(sp["yc"])
+        sp_size = float(sp["size"])
+        tol = max(4.5, min(sp_size, 12.0) * 0.55)
+        for idx in range(max(0, len(rows) - 5), len(rows)):
+            dist = abs(sp_yc - row_ycs[idx])
+            if dist <= tol and dist < best_dist:
+                best_dist = dist
+                best_idx = idx
+        if best_idx >= 0:
+            rows[best_idx].append(sp)
+            main_ycs = [float(s["yc"]) for s in rows[best_idx] if float(s["size"]) >= 9.0]
+            row_ycs[best_idx] = statistics.median(
+                main_ycs or [float(s["yc"]) for s in rows[best_idx]]
+            )
+        else:
+            rows.append([sp])
+            row_ycs.append(sp_yc)
+
+    # Merge tiny isolated math rows (e.g. fraction numerators/denominators, limits)
+    # into their closest adjacent row if horizontally overlapping.
+    changed = True
+    while changed and len(rows) > 1:
+        changed = False
+        i = 0
+        while i < len(rows):
+            r = rows[i]
+            r_text = "".join(str(s["text"]) for s in r)
+            if (
+                len(r) <= 3
+                and len(r_text) <= 10
+                and not re.match(r"^(?:[1-9]\.|[a-d]\)|SUBIECTUL|I+|5p|10p|30p)", r_text)
+            ):
+                rx0 = min(float(s["x0"]) for s in r)
+                rx1 = max(float(s["x1"]) for s in r)
+                best_target = -1
+                best_gap = 13.0
+                for cand in (i - 1, i + 1):
+                    if 0 <= cand < len(rows):
+                        gap = abs(row_ycs[i] - row_ycs[cand])
+                        if gap <= best_gap:
+                            cx0 = min(float(s["x0"]) for s in rows[cand])
+                            cx1 = max(float(s["x1"]) for s in rows[cand])
+                            if rx0 <= cx1 + 4.0 and rx1 >= cx0 - 4.0:
+                                best_gap = gap
+                                best_target = cand
+                if best_target >= 0:
+                    rows[best_target].extend(r)
+                    rows.pop(i)
+                    row_ycs.pop(i)
+                    changed = True
+                    continue
+            i += 1
+
+    out_lines: list[str] = []
+    for r in rows:
+        r.sort(key=lambda s: (float(s["x0"]), float(s["yc"])))
+        sizes = [float(s["size"]) for s in r]
+        base_size = statistics.median(sizes) if sizes else 11.0
+        main_ycs = [float(s["yc"]) for s in r if float(s["size"]) >= base_size * 0.85]
+        base_yc = statistics.median(main_ycs or [float(s["yc"]) for s in r])
+
+        # Each token: (x0, x1, text, lead_sp, trail_sp)
+        tokens: list[tuple[float, float, str, bool, bool]] = []
+        used = [False] * len(r)
+        for idx, sp in enumerate(r):
+            if used[idx]:
+                continue
+            sp_x0, sp_x1 = float(sp["x0"]), float(sp["x1"])
+            sp_yc, sp_size = float(sp["yc"]), float(sp["size"])
+            sp_txt = str(sp["text"])
+
+            group = [idx]
+            gx0, gx1 = sp_x0, sp_x1
+            if _is_math_stack_candidate(sp_txt):
+                for j in range(idx + 1, len(r)):
+                    if used[j]:
+                        continue
+                    sp2 = r[j]
+                    sp2_x0, sp2_x1 = float(sp2["x0"]), float(sp2["x1"])
+                    if sp2_x0 > gx1 + 1.5:
+                        break
+                    if not _is_math_stack_candidate(str(sp2["text"])):
+                        continue
+                    overlap = min(gx1, sp2_x1) - max(gx0, sp2_x0)
+                    min_w = max(1.0, min(gx1 - gx0, sp2_x1 - sp2_x0))
+                    if overlap / min_w >= 0.35 and abs(float(sp2["yc"]) - sp_yc) >= 4.0:
+                        group.append(j)
+                        gx0 = min(gx0, sp2_x0)
+                        gx1 = max(gx1, sp2_x1)
+            for g in group:
+                used[g] = True
+
+            if len(group) == 2:
+                a, b = sorted((r[group[0]], r[group[1]]), key=lambda s: float(s["yc"]))
+                top_t, bot_t = str(a["text"]), str(b["text"])
+                prev_tok = tokens[-1][2] if tokens else ""
+                if (
+                    float(a["size"]) <= base_size * 0.85
+                    and float(b["size"]) <= base_size * 0.85
+                    and re.search(r"[CA∫∑∏]$", prev_tok)
+                ):
+                    t_str = (
+                        f"_{{{bot_t}}}^{{{top_t}}}"
+                        if len(bot_t) > 1 or len(top_t) > 1
+                        else f"_{bot_t}^{top_t}"
+                    )
+                    tokens[-1] = (
+                        tokens[-1][0],
+                        max(tokens[-1][1], gx1),
+                        tokens[-1][2] + t_str,
+                        tokens[-1][3],
+                        bool(a["trail_sp"] or b["trail_sp"]),
+                    )
+                else:
+                    t_str = (
+                        f"({top_t})/({bot_t})"
+                        if (" " in top_t or " " in bot_t)
+                        else f"{top_t}/{bot_t}"
+                    )
+                    tokens.append(
+                        (
+                            gx0,
+                            gx1,
+                            t_str,
+                            bool(a["lead_sp"] or b["lead_sp"]),
+                            bool(a["trail_sp"] or b["trail_sp"]),
+                        )
+                    )
+            elif len(group) > 2:
+                sub_spans = sorted(
+                    (r[g] for g in group), key=lambda s: (float(s["yc"]), float(s["x0"]))
+                )
+                top_parts = [str(s["text"]) for s in sub_spans if float(s["yc"]) < base_yc]
+                bot_parts = [str(s["text"]) for s in sub_spans if float(s["yc"]) >= base_yc]
+                if top_parts and bot_parts:
+                    t_str = f"{''.join(top_parts)}/{''.join(bot_parts)}"
+                else:
+                    t_str = " ".join(str(s["text"]) for s in sub_spans)
+                tokens.append((gx0, gx1, t_str, False, False))
+            else:
+                dy = sp_yc - base_yc
+                is_small = sp_size <= base_size * 0.84
+                if (
+                    is_small
+                    and dy <= -2.2
+                    and tokens
+                    and sp_txt not in {".", ",", ";", ":", "′", "°"}
+                    and (sp_x0 - tokens[-1][1]) <= 6.0
+                ):
+                    new_tok = _append_script(tokens[-1][2], "^", sp_txt)
+                    tokens[-1] = (
+                        tokens[-1][0],
+                        max(tokens[-1][1], sp_x1),
+                        new_tok,
+                        tokens[-1][3],
+                        bool(sp["trail_sp"]),
+                    )
+                elif (
+                    is_small
+                    and dy >= 2.2
+                    and tokens
+                    and sp_txt not in {".", ",", ";", ":"}
+                    and (sp_x0 - tokens[-1][1]) <= 6.0
+                ):
+                    new_tok = _append_script(tokens[-1][2], "_", sp_txt)
+                    tokens[-1] = (
+                        tokens[-1][0],
+                        max(tokens[-1][1], sp_x1),
+                        new_tok,
+                        tokens[-1][3],
+                        bool(sp["trail_sp"]),
+                    )
+                else:
+                    tokens.append(
+                        (sp_x0, sp_x1, sp_txt, bool(sp["lead_sp"]), bool(sp["trail_sp"]))
+                    )
+
+        parts: list[str] = []
+        for idx, (x0, _x1, txt, lead_sp, _trail_sp) in enumerate(tokens):
+            if idx == 0:
+                parts.append(txt)
+                continue
+            prev_x1 = tokens[idx - 1][1]
+            prev_trail = tokens[idx - 1][4]
+            prev_txt = parts[-1]
+            gap = x0 - prev_x1
+            if txt in {".", ",", ";", ":", ")", "]", "}", "?", "!"}:
+                parts.append(txt)
+            elif prev_txt.endswith(("(", "[", "{", "^", "_")) and not prev_trail:
+                parts.append(txt)
+            elif prev_trail or lead_sp or gap > 1.2:
+                parts.append(" " + txt)
+            else:
+                parts.append(txt)
+        line_str = re.sub(r"[ \t]{2,}", " ", "".join(parts)).strip()
+        if line_str:
+            out_lines.append(line_str)
+    return "\n".join(out_lines)
+
+
+def extract_pdf_text(pdf_path: Path, keep_varianta: bool = False) -> str:
+    """Extract raw text from PDF using layout-aware PyMuPDF, with RapidOCR fallback for scans."""
+    try:
+        with pymupdf.open(pdf_path) as doc:
+            text = "\n".join(extract_page_layout(doc[i]) for i in range(len(doc)))
+
+            if len(text.strip()) < 40 and len(doc) <= 5:
+                ocr = _get_ocr_engine()
+                if ocr is not None:
+                    ocr_pages: list[str] = []
+                    for i in range(len(doc)):
+                        pix = doc[i].get_pixmap(dpi=200)
+                        res, _ = ocr(pix.tobytes("png"))  # type: ignore[operator]
+                        if res:
+                            ocr_pages.append("\n".join(str(line[1]) for line in res))
+                    if ocr_pages:
+                        text = "\n".join(ocr_pages)
+    except (pymupdf.FileDataError, RuntimeError, OSError) as exc:
+        logger.warning("Skipping unreadable PDF %s: %s", pdf_path, exc)
+        return ""
+
+    return clean_institutional_noise(text, keep_varianta=keep_varianta)
 
 
 def _slugify(value: str) -> str:
@@ -233,6 +699,26 @@ def infer_metadata(var_path: Path) -> dict[str, str | int]:
         materie = "Sociologie"
     elif "filosofie" in name_low or "filozofie" in name_low:
         materie = "Filosofie"
+    elif "maghiara" in name_low:
+        materie = "Limba si literatura maghiara"
+    elif "germana_materna" in name_low:
+        materie = "Limba si literatura germana materna"
+    elif "sarba" in name_low:
+        materie = "Limba si literatura sarba"
+    elif "slovaca" in name_low:
+        materie = "Limba si literatura slovaca"
+    elif "croata" in name_low:
+        materie = "Limba si literatura croata"
+    elif "turca" in name_low:
+        materie = "Limba si literatura turca"
+    elif "ucraineana" in name_low:
+        materie = "Limba si literatura ucraineana"
+    elif "italiana_materna" in name_low:
+        materie = "Limba si literatura italiana materna"
+    elif "cultura_spaniola" in name_low:
+        materie = "Cultura spaniola"
+    elif "francofon" in path_low or "dnl" in path_low:
+        materie = "Bacalaureat francofon DNL"
     elif "engleza" in name_low:
         materie = "Limba engleza"
     elif "franceza" in name_low:
@@ -321,15 +807,20 @@ def discover_exam_pairs(
         name_low = var_f.name.lower()
 
         base_bar = re.sub(r"_(?:c|pascal)_var_", "_bar_", name_low)
+        var_to_bar = name_low.replace("_var_", "_bar_")
+        sp_bar = re.sub(r"_(?:c|pascal)(?=_sp_)", "", var_to_bar)
         patterns = [
-            name_low.replace("_var_", "_bar_"),
+            var_to_bar,
             base_bar,
-            re.sub(r"_lro\.pdf$", ".pdf", name_low.replace("_var_", "_bar_")),
+            sp_bar,
+            re.sub(r"_l[a-z]{2}\.pdf$", "_lro.pdf", var_to_bar),
+            re.sub(r"_lro\.pdf$", ".pdf", var_to_bar),
             re.sub(r"_lro\.pdf$", ".pdf", base_bar),
+            re.sub(r"_lro\.pdf$", ".pdf", sp_bar),
         ]
         match: Path | None = None
         for pat in patterns:
-            if pat in all_pdfs:
+            if pat != name_low and pat in all_pdfs:
                 match = all_pdfs[pat]
                 break
 
@@ -369,7 +860,11 @@ def parse_matematica(
     if not s1_var:
         return items
     s1_bar = _extract_subiectul_i(bar_text) if bar_text else None
-    bar_items = dict(_slice_numbered_items(s1_bar, r"(?:^|\n)\s*(\d+)\.\s+", max_num=6)) if s1_bar else {}
+    bar_items = (
+        dict(_slice_numbered_items(s1_bar, r"(?:^|\n)\s*(\d+)[.)]\s+", max_num=6))
+        if s1_bar
+        else {}
+    )
 
     for num, cerinta in _slice_numbered_items(
         s1_var, r"(?:^|\n)\s*(?:5p\s+)?(\d+)\.\s+", max_num=6
@@ -416,10 +911,15 @@ def parse_informatica(
     bar_blocks: dict[str, str] = {}
     if s1_bar:
         bar_blocks = dict(_slice_numbered_items(s1_bar, r"(?:^|\n)\s*([1-5])\.\s+", max_num=5))
-        for num, ans in re.findall(
-            r"(?:^|\n)\s*([1-5])\.\s*([a-d])(?:\s|$|\.)", s1_bar, re.IGNORECASE
-        ):
-            bar_answers[num] = f"Răspuns corect: {ans.lower()} (4 puncte)"
+        if an >= 2019:
+            # Modern CNPEE format: "1a  2d  3c  4d  5b" or "1. a  2. d ..."
+            for num, ans in re.findall(r"\b([1-5])\.?\s*([a-d])\b", s1_bar, re.IGNORECASE):
+                bar_answers.setdefault(num, f"Răspuns corect: {ans.lower()} (4 puncte)")
+        else:
+            # Pre-2019: only ex. 1 is multiple-choice (4p); ex. 2 is 26p pseudocode
+            m1 = re.search(r"(?:^|\n)\s*1\.?\s*([a-d])\b", s1_bar, re.IGNORECASE)
+            if m1:
+                bar_answers["1"] = f"Răspuns corect: {m1.group(1).lower()} (4 puncte)"
 
     for num, cerinta in _slice_numbered_items(
         s1_var, r"(?:^|\n)\s*([1-5])\.\s+", max_num=5
@@ -471,10 +971,16 @@ def parse_romana(
     ses_slug = _slugify(sesiune)
 
     ctx_m = re.search(
-        r"Citește\s+(?:următorul\s+fragment|textul\s+de\s+mai\s+jos|următorul\s+text)\s*:\s*(.*?)(?=A\.\s*Scrie pe foaia|\Z)",
+        r"Citește(?:,\s*cu\s+atenție,)?\s+(?:următorul\s+fragment|textul\s+de\s+mai\s+jos|următorul\s+text)\s*[:.]\s*(.*?)(?=A\.\s*Scrie pe foaia|\Z)",
         var_text,
         re.DOTALL | re.IGNORECASE,
     )
+    if not ctx_m:
+        ctx_m = re.search(
+            r"SUBIECTUL\s+I\s*\(\s*50\s+de\s+puncte\s*\)\s*(.*?)(?=A\.\s*Scrie pe foaia|\Z)",
+            var_text,
+            re.DOTALL | re.IGNORECASE,
+        )
     context_text = ctx_m.group(1).strip() if ctx_m else None
 
     a_m = re.search(
@@ -558,6 +1064,9 @@ def parse_romana(
                 )
             )
 
+    if not items:
+        return parse_generic_discipline(var_text, bar_text, meta)
+
     return items
 
 
@@ -575,49 +1084,70 @@ def parse_generic_discipline(
     ses_slug = _slugify(sesiune)
     mat_slug = _slugify(materie)
 
-    for sec_label, sec_slug, pat in SECTION_PATTERNS:
-        vm = re.search(pat, var_text, re.DOTALL | re.IGNORECASE)
-        bm = re.search(pat, bar_text, re.DOTALL | re.IGNORECASE) if bar_text else None
-        if not vm:
-            continue
-        cerinta = vm.group(1).strip()
-        if len(cerinta) < 20:
-            continue
-        pts_m = re.search(r"\(\s*(\d+(?:\.\d+)?)\s*(?:de\s+)?puncte\s*\)", vm.group(0)[:120], re.IGNORECASE)
-        sec_puncte = float(pts_m.group(1)) if pts_m and 0 < float(pts_m.group(1)) <= 100 else 30.0
-        item_id = f"bac_{an}_{ses_slug}_{mat_slug}_{profil}_{sec_slug}".lower()
-        items.append(
-            BacItem(
-                id=item_id,
-                an=an,
-                sesiune=sesiune,
-                materie=materie,
-                profil=profil,
-                sectiune=sec_label,
-                numar_cerinta=sec_slug.upper(),
-                context_suport=None,
-                cerinta_text=cerinta,
-                barem_text=_clean_rubric(bm.group(1) if bm else None, cerinta),
-                puncte=sec_puncte,
-                topic_curricular=f"{materie} - {sec_label}",
+    if materie != "Fizica":
+        for sec_label, sec_slug, pat in SECTION_PATTERNS:
+            vm = re.search(pat, var_text, re.DOTALL | re.IGNORECASE)
+            bm = re.search(pat, bar_text, re.DOTALL | re.IGNORECASE) if bar_text else None
+            if not vm:
+                continue
+            cerinta = vm.group(1).strip()
+            if len(cerinta) < 20:
+                continue
+            pts_m = re.search(
+                r"\(\s*(\d+(?:\.\d+)?)\s*(?:de\s+)?puncte\s*\)",
+                vm.group(0)[:120],
+                re.IGNORECASE,
             )
-        )
+            sec_puncte = (
+                float(pts_m.group(1))
+                if pts_m and 0 < float(pts_m.group(1)) <= 100
+                else 30.0
+            )
+            item_id = f"bac_{an}_{ses_slug}_{mat_slug}_{profil}_{sec_slug}".lower()
+            items.append(
+                BacItem(
+                    id=item_id,
+                    an=an,
+                    sesiune=sesiune,
+                    materie=materie,
+                    profil=profil,
+                    sectiune=sec_label,
+                    numar_cerinta=sec_slug.upper(),
+                    context_suport=None,
+                    cerinta_text=cerinta,
+                    barem_text=_clean_rubric(bm.group(1) if bm else None, cerinta),
+                    puncte=sec_puncte,
+                    topic_curricular=f"{materie} - {sec_label}",
+                )
+            )
 
     if not items:
+        # Physics A/B/C/D thematic areas (45p per area: I=15p, II=15p, III=15p)
+        area_hdr = (
+            r"[A-D]\.\s+(?:MECANIC[ĂA]|ELEMENTE\s+DE\s+TERMODINAMIC[ĂA]|PRODUCEREA[^\n]{5,}|OPTIC[ĂA])[^\n]*"
+        )
         area_pat = re.compile(
-            r"(?m)^([A-D])\.\s+([A-ZĂÂÎȘȚ][^\n]{3,})\n(.*?)(?=\n[A-D]\.\s+[A-ZĂÂÎȘȚ]|\Z)",
+            rf"(?mi)^([A-D])\.\s+(MECANIC[ĂA]|ELEMENTE\s+DE\s+TERMODINAMIC[ĂA]|PRODUCEREA\s+[ȘS]I\s+UTILIZAREA\s+CURENTULUI\s+CONTINUU|OPTIC[ĂA])[^\n]*\n(.*?)(?=\n{area_hdr}\n|\Z)",
             re.DOTALL,
         )
-        v_areas = list(area_pat.finditer(var_text))
-        b_areas = (
-            {m.group(1): m.group(3).strip() for m in area_pat.finditer(bar_text)}
-            if bar_text
-            else {}
-        )
-        for m in v_areas:
-            letter, title, body = m.group(1), m.group(2).strip(), m.group(3).strip()
-            if len(body) < 20:
-                continue
+        v_best: dict[str, tuple[str, str]] = {}
+        for m in area_pat.finditer(var_text):
+            letter, title, body = m.group(1).upper(), m.group(2).strip(), m.group(3).strip()
+            if len(body) >= 100 and (
+                letter not in v_best or len(body) > len(v_best[letter][1])
+            ):
+                v_best[letter] = (title, body)
+
+        b_best: dict[str, str] = {}
+        if bar_text:
+            for m in area_pat.finditer(bar_text):
+                letter, body = m.group(1).upper(), m.group(3).strip()
+                if len(body) >= 20 and (
+                    letter not in b_best or len(body) > len(b_best[letter])
+                ):
+                    b_best[letter] = body
+
+        for letter, (title, body) in sorted(v_best.items()):
             cerinta = f"{title}\n{body}"
             item_id = f"bac_{an}_{ses_slug}_{mat_slug}_{profil}_area_{letter}".lower()
             items.append(
@@ -631,8 +1161,8 @@ def parse_generic_discipline(
                     numar_cerinta=letter,
                     context_suport=None,
                     cerinta_text=cerinta,
-                    barem_text=_clean_rubric(b_areas.get(letter), cerinta),
-                    puncte=15.0,
+                    barem_text=_clean_rubric(b_best.get(letter), cerinta),
+                    puncte=45.0,
                     topic_curricular=f"{materie} - {title[:60]}",
                 )
             )
@@ -660,15 +1190,163 @@ def parse_generic_discipline(
     return items
 
 
+def _clean_historical_text(text: str) -> str:
+    """Normalize LaTeX decomposed Romanian diacritics and RapidOCR CJK/fullwidth artifacts."""
+    replacements = [
+        ("˘a", "ă"),
+        ("˘A", "Ă"),
+        ("ˆa", "â"),
+        ("ˆA", "Â"),
+        ("ˆı", "î"),
+        ("ˆI", "Î"),
+        ("ˆi", "î"),
+        ("s¸", "ș"),
+        ("¸s", "ș"),
+        ("s,", "ș"),
+        ("S¸", "Ș"),
+        ("¸S", "Ș"),
+        ("S,", "Ș"),
+        ("t¸", "ț"),
+        ("¸t", "ț"),
+        ("t,", "ț"),
+        ("T¸", "Ț"),
+        ("¸T", "Ț"),
+        ("T,", "Ț"),
+        ("（", "("),
+        ("）", ")"),
+        ("：", ":"),
+        ("，", ","),
+        ("；", ";"),
+        ("入", "λ"),
+    ]
+    out = text
+    for old, new in replacements:
+        out = out.replace(old, new)
+    return out
+
+
+def parse_historical_matematica(
+    var_text: str, meta: dict[str, str | int]
+) -> list[BacItem]:
+    """Parse historical 1895-2007 Mathematics PDFs (scans + multi-variant LaTeX archives)."""
+    items: list[BacItem] = []
+    an, sesiune, materie, profil = (
+        int(meta["an"]),
+        str(meta["sesiune"]),
+        str(meta["materie"]),
+        str(meta["profil"]),
+    )
+    ses_slug = _slugify(sesiune)
+    cleaned = _clean_historical_text(var_text)
+
+    # 1. 1998-2002 multi-variant PDFs separated by "Varianta N"
+    var_matches = list(re.finditer(r"(?m)^Varianta\s+(\d+)\b", cleaned, re.IGNORECASE))
+    if len(var_matches) >= 2:
+        for idx, m in enumerate(var_matches):
+            vnum = m.group(1)
+            st = m.end()
+            en = var_matches[idx + 1].start() if idx + 1 < len(var_matches) else len(cleaned)
+            body = cleaned[st:en].strip()
+            if len(body) < 50:
+                continue
+            item_id = f"bac_{an}_{ses_slug}_matematica_{profil}_v{vnum}_{idx + 1}".lower()
+            items.append(
+                BacItem(
+                    id=item_id,
+                    an=an,
+                    sesiune=sesiune,
+                    materie=materie,
+                    profil=profil,
+                    sectiune="Subiectul I",
+                    numar_cerinta=f"Varianta {vnum}",
+                    context_suport=None,
+                    cerinta_text=body,
+                    barem_text=None,
+                    puncte=90.0,
+                    topic_curricular=f"Matematică istorică ({an}) - Varianta {vnum}",
+                )
+            )
+        return items
+
+    # 2. 2003-2007 multi-track PDFs separated by "M1", "M2", "M1-1", etc.
+    m_matches = list(re.finditer(r"(?m)^(M[1-4](?:-\d+)?)\s*$", cleaned))
+    if len(m_matches) >= 2:
+        for idx, m in enumerate(m_matches):
+            track = m.group(1)
+            st = m.end()
+            en = m_matches[idx + 1].start() if idx + 1 < len(m_matches) else len(cleaned)
+            body = cleaned[st:en].strip()
+            if len(body) < 50:
+                continue
+            t_slug = _slugify(track)
+            item_id = f"bac_{an}_{ses_slug}_matematica_{profil}_{t_slug}_{idx + 1}".lower()
+            items.append(
+                BacItem(
+                    id=item_id,
+                    an=an,
+                    sesiune=sesiune,
+                    materie=materie,
+                    profil=profil,
+                    sectiune="Subiectul I",
+                    numar_cerinta=track,
+                    context_suport=None,
+                    cerinta_text=body,
+                    barem_text=None,
+                    puncte=90.0,
+                    topic_curricular=f"Matematică istorică ({an}) - {track}",
+                )
+            )
+        return items
+
+    # 3. 1895-1997 single-page OCR scans
+    if len(cleaned.strip()) >= 50:
+        item_id = f"bac_{an}_{ses_slug}_matematica_{profil}_full".lower()
+        items.append(
+            BacItem(
+                id=item_id,
+                an=an,
+                sesiune=sesiune,
+                materie=materie,
+                profil=profil,
+                sectiune="Subiectul I",
+                numar_cerinta="full",
+                context_suport=None,
+                cerinta_text=cleaned.strip(),
+                barem_text=None,
+                puncte=90.0,
+                topic_curricular=f"Matematică istorică ({an})",
+            )
+        )
+    return items
+
+
+def _split_combined_statement_and_rubric(text: str) -> tuple[str, str] | None:
+    """Split a combined statement+rubric PDF at the second SUBIECTUL I header."""
+    matches = list(re.finditer(r"(?m)^\s*SUBIECTUL\s+I\b", text, re.IGNORECASE))
+    if len(matches) >= 2:
+        split_pos = matches[1].start()
+        left, right = text[:split_pos].strip(), text[split_pos:].strip()
+        if len(left) >= 200 and len(right) >= 200:
+            return left, right
+    return None
+
+
 def parse_exam_pair(subiect_pdf: Path, barem_pdf: Path | None) -> list[BacItem]:
     """Route a discovered PDF pair to the corresponding discipline parser."""
     meta = infer_metadata(subiect_pdf)
-    var_text = extract_pdf_text(subiect_pdf)
+    is_hist = str(meta["profil"]) == "istoric"
+    var_text = extract_pdf_text(subiect_pdf, keep_varianta=is_hist)
     bar_text = extract_pdf_text(barem_pdf) if barem_pdf is not None else None
 
+    # Handle combined PDFs where statement and rubric are merged in the same file
+    if not is_hist and bar_text and var_text == bar_text:
+        split = _split_combined_statement_and_rubric(var_text)
+        if split:
+            var_text, bar_text = split
+
     materie = meta["materie"]
-    if str(meta["profil"]) == "istoric":
-        return parse_generic_discipline(var_text, bar_text, meta)
+    if is_hist:
+        return parse_historical_matematica(var_text, meta)
     if materie == "Matematica":
         return parse_matematica(var_text, bar_text, meta)
     if materie == "Informatica":
@@ -692,7 +1370,7 @@ def _deduplicate_items(items: list[BacItem]) -> list[BacItem]:
 
     by_content: dict[str, BacItem] = {}
     for it in by_id.values():
-        norm = re.sub(r"\s+", " ", it.cerinta_text.lower()).strip()[:300]
+        norm = re.sub(r"\s+", " ", it.cerinta_text.lower()).strip()
         key = hashlib.sha256(f"{it.materie}|{norm}".encode()).hexdigest()
         prev = by_content.get(key)
         if prev is None or (prev.barem_text is None and it.barem_text is not None):
@@ -764,11 +1442,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    items = run_pipeline(
-        raw_dir=args.raw_dir,
-        output_path=args.output,
-        include_historical=args.include_historical,
-    )
+    try:
+        items = run_pipeline(
+            raw_dir=args.raw_dir,
+            output_path=args.output,
+            include_historical=args.include_historical,
+        )
+    except FileNotFoundError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
     print(f"\n[OK] Pipeline completed. Total records in {args.output}: {len(items)}")
 
 

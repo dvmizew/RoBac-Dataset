@@ -28,11 +28,14 @@ from src.models import (
     save_jsonl,
 )
 from src.parser import (
+    _append_script,
     _clean_rubric,
     _deduplicate_items,
     clean_institutional_noise,
+    extract_pdf_text,
     infer_metadata,
     parse_generic_discipline,
+    parse_historical_matematica,
     parse_informatica,
     parse_matematica,
     parse_romana,
@@ -303,6 +306,95 @@ class TestParserAndCleaning(unittest.TestCase):
         prompt = "Rezolvați în mulțimea numerelor reale ecuația x^2 - 4 = 0."
         self.assertIsNone(_clean_rubric(prompt + " 5p", prompt))
 
+    def test_corrupt_pdf_returns_empty_string_without_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_pdf = Path(tmpdir) / "corrupt.pdf"
+            bad_pdf.write_bytes(b"NOT A VALID PDF FILE")
+            self.assertEqual(extract_pdf_text(bad_pdf), "")
+
+    def test_parse_fizica_splits_areas_before_subiectul_i(self) -> None:
+        var_text = (
+            "A. MECANICĂ\nSUBIECTUL I\n"
+            + "Un corp de masă m se deplasează uniform accelerat pe un plan înclinat cu frecare. " * 2
+            + "\nB. ELEMENTE DE TERMODINAMICĂ\nSUBIECTUL I\n"
+            + "Un gaz ideal monoatomic trece printr-o transformare izotermă la temperatura T. " * 2
+            + "\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 2024,
+            "sesiune": "iunie-iulie",
+            "materie": "Fizica",
+            "profil": "teoretic",
+        }
+        items = parse_generic_discipline(var_text, None, meta)
+        self.assertEqual(len(items), 2)
+        self.assertEqual([it.sectiune for it in items], ["Subiectul A", "Subiectul B"])
+
+    def test_parse_historical_matematica_splits_variants_and_fixes_latex(self) -> None:
+        raw = (
+            "Varianta 1\nS˘a se rezolve ecuat¸ia x^2 - 4 = 0 ˆın mult¸imea numerelor reale si sa se verifice solutiile.\n"
+            "Varianta 2\nS˘a se calculeze derivata funct¸iei f(x) = x^3 + 2x pe R si sa se studieze monotonia.\n"
+        )
+        meta: dict[str, str | int] = {
+            "an": 1998,
+            "sesiune": "iunie-iulie",
+            "materie": "Matematica",
+            "profil": "istoric",
+        }
+        items = parse_historical_matematica(raw, meta)
+        self.assertEqual(len(items), 2)
+        self.assertIn("Să se rezolve ecuația", items[0].cerinta_text)
+        self.assertIsNone(items[0].barem_text)
+
+    def test_pua_symbol_normalization(self) -> None:
+        raw = "F \uf03d m \uf0d7 a, \uf044x \uf03e 0, \uf06d \uf040 0,2, \uf061 \uf03d 30\uf0b0"
+        cleaned = clean_institutional_noise(raw)
+        self.assertEqual(cleaned, "F = m × a, Δx > 0, μ ≅ 0,2, α = 30°")
+
+    def test_append_script_merges_superscripts_and_subscripts(self) -> None:
+        tok = _append_script("5", "^", "3")
+        tok = _append_script(tok, "^", "x")
+        tok = _append_script(tok, "^", "+2")
+        self.assertEqual(tok, "5^{3x+2}")
+        sub = _append_script(_append_script("a", "_", "1"), "_", "0")
+        self.assertEqual(sub, "a_{10}")
+
+    def test_layout_extraction_preserves_inline_math(self) -> None:
+        sample_pdf = Path(
+            "data/raw/Matematica/mate-info/E_c_matematica_M_mate-info_2024_var_10_LRO.pdf"
+        )
+        if not sample_pdf.exists():
+            self.skipTest("2024 Math PDF not downloaded locally")
+        txt = extract_pdf_text(sample_pdf)
+        self.assertIn("2lg100 + lg2 + lg5 = 5", txt)
+        self.assertIn("5^{3x}", txt)
+        self.assertIn("π/4", txt)
+
+    def test_font_metric_diacritic_recovery_on_2014_pdf(self) -> None:
+        bio_pdf = Path(
+            "data/raw/Biologie/vegetala-si-animala/2014_model_biologie_vegetala_si_animala_var_01.pdf"
+        )
+        if not bio_pdf.exists():
+            self.skipTest("2014 Biology model PDF not downloaded locally")
+        txt = extract_pdf_text(bio_pdf)
+        self.assertIn("Scrieți, pe foaia de examen, noțiunile", txt)
+        self.assertNotIn("Ministerul Educa", txt)
+
+    def test_parse_matematica_supports_parenthesis_rubric_numbering(self) -> None:
+        var_text = "SUBIECTUL I\n5p 1. Rezolvați ecuația x^2 - 1 = 0.\nSUBIECTUL II\n"
+        bar_text = "SUBIECTUL I\n1) x^2 = 1 => x = ±1 5p\nSUBIECTUL II\n"
+        meta: dict[str, str | int] = {
+            "an": 2010,
+            "sesiune": "modele",
+            "materie": "Matematica",
+            "profil": "pedagogic",
+        }
+        items = parse_matematica(var_text, bar_text, meta)
+        self.assertEqual(len(items), 1)
+        self.assertIsNotNone(items[0].barem_text)
+        assert items[0].barem_text is not None
+        self.assertIn("x = ±1", items[0].barem_text)
+
 
 class TestJsonlRoundtrip(unittest.TestCase):
     """Tests for saving and loading JSONL files."""
@@ -348,6 +440,8 @@ class TestBaselineAndStats(unittest.TestCase):
         clf = train_baseline(sample_path, run_cv=False)
         self.assertIsNotNone(clf)
         assert clf is not None
+        self.assertIn("Out-of-Domain", predict_prompt(clf, ""))
+        self.assertIn("Out-of-Domain", predict_prompt(clf, "   "))
         self.assertIn("Out-of-Domain", predict_prompt(clf, "xyzzy blarg"))
 
         eval_res = evaluate_baseline(sample_path)
