@@ -67,15 +67,18 @@ pip install -e ".[dev]"
 
 ## Quick Start (One Command)
 
-Run the idempotent launcher (checks `.env`, `.venv`, SQLite index freshness, and `frontend/node_modules`, skipping anything already up to date, then starts FastAPI + Vite together):
+Run the launcher: on the first run it sets up `.env`, `.venv`, the local SQLite index, `frontend/node_modules`, and (if `LLM_BASE_URL` is configured to localhost) downloads and verifies the local GGUF model. On subsequent runs it performs an instant sanity check and starts the servers directly (waiting for `/health` before launching Vite):
 
 ```bash
 ./start.sh
+# Optional flags:
+# ./start.sh --setup       # Force re-checking dependencies, index, and local model
+# ./start.sh --setup-only  # Run setup/sanity check without starting servers
 ```
 
-- Frontend: `http://localhost:5173` (supports light/dark theme toggle and highlighted semantic search)
+- Frontend: `http://localhost:5173` (`Explorer`, `Search`, `Ask`, and `Stats` tabs, live SSE streaming with collapsible Thinking trace, KaTeX math, diacritic-insensitive highlighting, random practice mode, Markdown/JSON export, light/dark theme, URL sync)
 - Backend OpenAPI/Swagger: `http://127.0.0.1:8000/docs`
-- Press `Ctrl+C` to stop both servers.
+- Press `Ctrl+C` to stop all running services cleanly (including `llama service stop` to free 100% of model RAM).
 
 ## Manual End-to-End Workflow (in Order)
 
@@ -108,20 +111,24 @@ python -m src.parser
 Defaults to `data/robac_full.jsonl` if present, otherwise `data/sample.jsonl`:
 
 ```bash
-# Uses dense multilingual embeddings if sentence-transformers is installed, else TF-IDF
+# Uses ROBAC_EMBEDDING_BACKEND from .env (tfidf by default in .env.example), or dense if installed and unset
 python -m src.rag.build_index
 
-# Or explicitly target sample.jsonl with deterministic TF-IDF (no model downloads):
+# Or explicitly force a backend / dataset:
 # python -m src.rag.build_index --data data/sample.jsonl --backend tfidf
+# python -m src.rag.build_index --backend dense
 ```
 
 ### 4. Configure `.env` and Start the FastAPI + RAG Backend
 
-Copy `.env.example` to `.env` and optionally set `OPENROUTER_API_KEY` (if left empty, `POST /ask` falls back to returning retrieved items and official rubrics; on HTTP error it automatically retries once with `openrouter/free`):
+Copy `.env.example` to `.env` and optionally configure an LLM for `POST /ask` (if neither is set, `/ask` falls back to returning retrieved items and official rubrics):
+
+- **Option A — Local `llama.cpp` (`llama serve` / `llama-server` with Vulkan):** uncomment `LLM_BASE_URL=http://127.0.0.1:8080/v1` and `LLM_MODEL=local` in `.env`. `./start.sh` checks the local cache, downloads `unsloth/gemma-4-E2B-it-GGUF:Q4_K_M` (`--no-mmproj`) if missing, starts `llama serve` (or `llama-server`) with `-ngl 99 -np 1 -c 8192 -ctk q8_0 -ctv q8_0 -fa on --reasoning on --reasoning-format deepseek --reasoning-budget 256`, waits until the model reports `loaded`, auto-repairs on failure, and stops `llama service` on `Ctrl+C`.
+- **Option B — OpenRouter:** set `OPENROUTER_API_KEY` in `.env` (defaults to `nvidia/nemotron-3-ultra-550b-a55b:free`, with automatic retry on `openrouter/free` on HTTP errors).
 
 ```bash
 cp .env.example .env
-# Edit .env to add your OPENROUTER_API_KEY (optional)
+# Edit .env to configure local llama-server or OpenRouter (optional)
 
 uvicorn src.api.main:app --reload
 ```
@@ -148,9 +155,10 @@ npm run dev
 | `GET` | `/items/{item_id}` | Single exam item (`BacItem`) or HTTP `404` |
 | `GET` | `/stats` | Dataset breakdown by subject, year, section, session, and rubric coverage |
 | `POST` | `/search` | Semantic search over prompts and rubrics returning top-k items with similarity scores |
-| `POST` | `/ask` | RAG endpoint returning a grounded answer with item citations (or offline retrieval + rubrics fallback) |
+| `POST` | `/ask` | RAG endpoint returning a grounded Romanian answer, optional thinking trace, and citations (or offline fallback) |
+| `POST` | `/ask/stream` | SSE streaming RAG endpoint (`sources`, `thinking`, `answer`, `done` events) used by the React Ask tab |
 
-Optional environment variables: `ROBAC_DATA_PATH`, `ROBAC_INDEX_PATH`, `ROBAC_EMBEDDING_BACKEND` (`auto` | `tfidf` | `dense`), `ROBAC_CORS_ORIGINS`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, and `VITE_API_URL` (frontend).
+Optional environment variables: `ROBAC_DATA_PATH`, `ROBAC_INDEX_PATH`, `ROBAC_EMBEDDING_BACKEND` (`tfidf` default in `.env.example`, or `auto` | `dense`), `ROBAC_EMBEDDING_MODEL`, `ROBAC_CORS_ORIGINS`, `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_MAX_PROMPT_CHARS` / `LLM_MAX_TOKENS`, `LLAMA_HF_REPO` / `LLAMA_PORT` / `LLAMA_CTX` / `LLAMA_USE_MTP` / `LLAMA_REASONING` / `LLAMA_REASONING_BUDGET`, `OPENROUTER_API_KEY` / `OPENROUTER_MODEL`, and `VITE_API_URL` (frontend).
 
 ## Python API, Stats & Baseline
 
