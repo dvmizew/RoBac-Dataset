@@ -15,10 +15,15 @@ __pycache__/
 # Data artifacts & raw exam files
 data/raw/
 /data/raw/
+data/index/
 *.pdf
 *.PDF
 *.zip
 *.tar.gz
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
 
 # IDE and Editor configurations
 .idea/
