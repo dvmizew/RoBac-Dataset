@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+body {
+  font-family:
+    "Inter",
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+}
+
+.katex {
+  font-size: 1.02em;
+}
