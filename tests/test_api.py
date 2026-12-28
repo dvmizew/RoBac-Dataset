@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from src.api.main import create_app
-from src.rag.index import RoBacVectorIndex
+from src.api.main import _build_rag_prompt, _extract_completion_text, create_app
+from src.models import load_jsonl
+from src.rag.index import RoBacVectorIndex, SearchHit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SAMPLE_PATH = REPO_ROOT / "data" / "sample.jsonl"
@@ -18,6 +19,7 @@ SAMPLE_PATH = REPO_ROOT / "data" / "sample.jsonl"
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """Create a TestClient backed by sample.jsonl and a deterministic TF-IDF SQLite index."""
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
     index_path = tmp_path / "sample_index.sqlite"
@@ -129,6 +131,30 @@ def test_search_endpoint_returns_ranked_hits(client: TestClient) -> None:
         for r in body["results"]
     )
 
+    # Unmatched gibberish query should return 0 hits (no 0.0-score filler items)
+    empty_resp = client.post("/search", json={"query": "zzzyyyxxxqqq999", "top_k": 3})
+    assert empty_resp.status_code == 200
+    assert empty_resp.json()["total_hits"] == 0
+
+
+def test_rag_prompt_budget_and_completion_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    items = load_jsonl(SAMPLE_PATH)[:5]
+    hits = [SearchHit(item=it, score=0.9) for it in items]
+    monkeypatch.setenv("LLM_MAX_PROMPT_CHARS", "3000")
+    prompt = _build_rag_prompt("Test question?", hits, provider="local")
+    assert len(prompt) < 4500
+
+    assert (
+        _extract_completion_text(
+            {"choices": [{"message": {"content": None, "reasoning_content": "Fallback text"}}]}
+        )
+        == "Fallback text"
+    )
+    with pytest.raises(ValueError):
+        _extract_completion_text({"choices": [{"message": {"content": ""}}]})
+
 
 def test_ask_endpoint_offline_fallback(client: TestClient) -> None:
     resp = client.post(
@@ -143,3 +169,17 @@ def test_ask_endpoint_offline_fallback(client: TestClient) -> None:
     assert len(body["sources"]) == 3
     assert body["citations"][0]["item_id"] == body["sources"][0]["item"]["id"]
     assert body["citations"][0]["item_id"] in body["answer"]
+
+
+def test_ask_stream_endpoint_offline_fallback(client: TestClient) -> None:
+    with client.stream(
+        "POST",
+        "/ask/stream",
+        json={"question": "Cum se calculează elasticitatea cererii în funcție de preț?", "top_k": 3},
+    ) as resp:
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers["content-type"]
+        body = "".join(resp.iter_text())
+    assert "event: sources" in body
+    assert "event: answer" in body
+    assert "event: done" in body
