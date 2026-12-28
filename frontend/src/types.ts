@@ -79,6 +79,7 @@ export interface AskResponse {
   mode: "llm" | "retrieval_fallback";
   provider: string;
   answer: string;
+  thinking?: string | null;
   citations: Citation[];
   sources: SearchResultItem[];
 }

@@ -104,3 +104,72 @@ export function askQuestion(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+export interface AskStreamHandlers {
+  onSources: (data: Pick<AskResponse, "citations" | "sources" | "provider" | "mode">) => void;
+  onThinking: (delta: string) => void;
+  onAnswer: (delta: string) => void;
+  onDone: (data: Pick<AskResponse, "mode" | "provider">) => void;
+}
+
+export async function askQuestionStream(
+  payload: {
+    question: string;
+    top_k?: number;
+    subject?: string;
+    year?: number;
+    session?: string;
+    has_rubric?: boolean;
+  },
+  handlers: AskStreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/ask/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      // ignore non-json error bodies
+    }
+    throw new Error(detail);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const dispatchFrame = (frame: string) => {
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return;
+    const data = JSON.parse(dataLines.join("\n"));
+    if (eventName === "sources") handlers.onSources(data);
+    else if (eventName === "thinking") handlers.onThinking(String(data.delta ?? ""));
+    else if (eventName === "answer") handlers.onAnswer(String(data.delta ?? ""));
+    else if (eventName === "done") handlers.onDone(data);
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buffer.indexOf("\n\n")) !== -1) {
+      const frame = buffer.slice(0, idx).replace(/\r/g, "");
+      buffer = buffer.slice(idx + 2);
+      if (frame.trim()) dispatchFrame(frame);
+    }
+  }
+  if (buffer.trim()) dispatchFrame(buffer.replace(/\r/g, ""));
+}

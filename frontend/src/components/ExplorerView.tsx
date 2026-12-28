@@ -73,18 +73,13 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
   const [randomLoading, setRandomLoading] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Debounce quick text search input
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setDebouncedQ((prev) => {
-        if (prev !== qInput) setOffset(0);
-        return qInput;
-      });
+      setDebouncedQ(qInput);
     }, 250);
     return () => window.clearTimeout(timer);
   }, [qInput]);
 
-  // '/' shortcut focuses the quick filter input
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -97,7 +92,6 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Apply filter preset when navigating from StatsView
   useEffect(() => {
     if (!initialFilter) return;
     setSubject(initialFilter.subject ?? "");
@@ -110,7 +104,6 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
     setRandomItem(null);
   }, [initialFilter]);
 
-  // Sync active filters to URL
   useEffect(() => {
     replaceUrlParams({
       tab: "explorer",
@@ -201,103 +194,87 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const selectClass =
-    "w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100";
+    "w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-900 focus:border-zinc-900 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-zinc-400";
 
   return (
-    <section className="space-y-5">
-      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Subject
-            </label>
-            <select
-              value={subject}
-              onChange={(e) => {
-                setSubject(e.target.value);
-                setOffset(0);
-                setRandomItem(null);
-              }}
-              className={selectClass}
-            >
-              <option value="">All subjects</option>
-              {subjects.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
+    <section className="space-y-4">
+      <div className="space-y-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
+          <select
+            aria-label="Subject"
+            value={subject}
+            onChange={(e) => {
+              setSubject(e.target.value);
+              setOffset(0);
+              setRandomItem(null);
+            }}
+            className={selectClass}
+          >
+            <option value="">All subjects</option>
+            {subjects.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Year
-            </label>
-            <select
-              value={year}
-              onChange={(e) => {
-                setYear(e.target.value);
-                setOffset(0);
-                setRandomItem(null);
-              }}
-              className={selectClass}
-            >
-              <option value="">All years</option>
-              {years.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            aria-label="Year"
+            value={year}
+            onChange={(e) => {
+              setYear(e.target.value);
+              setOffset(0);
+              setRandomItem(null);
+            }}
+            className={selectClass}
+          >
+            <option value="">All years</option>
+            {years.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Session
-            </label>
-            <select
-              value={session}
-              onChange={(e) => {
-                setSession(e.target.value);
-                setOffset(0);
-                setRandomItem(null);
-              }}
-              className={selectClass}
-            >
-              <option value="">All sessions</option>
-              {sessions.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            aria-label="Session"
+            value={session}
+            onChange={(e) => {
+              setSession(e.target.value);
+              setOffset(0);
+              setRandomItem(null);
+            }}
+            className={selectClass}
+          >
+            <option value="">All sessions</option>
+            {sessions.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Official rubric
-            </label>
-            <select
-              value={hasRubric}
-              onChange={(e) => {
-                setHasRubric(e.target.value);
-                setOffset(0);
-                setRandomItem(null);
-              }}
-              className={selectClass}
-            >
-              <option value="">Any</option>
-              <option value="true">With rubric</option>
-              <option value="false">Without rubric</option>
-            </select>
-          </div>
+          <select
+            aria-label="Rubric"
+            value={hasRubric}
+            onChange={(e) => {
+              setHasRubric(e.target.value);
+              setOffset(0);
+              setRandomItem(null);
+            }}
+            className={selectClass}
+          >
+            <option value="">Any rubric</option>
+            <option value="true">With rubric</option>
+            <option value="false">Without rubric</option>
+          </select>
 
-          <div className="flex items-end gap-2">
+          <div className="col-span-2 flex gap-2 lg:col-span-1">
             <button
               type="button"
               onClick={() => void pickRandom()}
               disabled={randomLoading || total === 0}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-40"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
             >
               <Shuffle className="h-3.5 w-3.5" />
               Random
@@ -305,8 +282,8 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
             <button
               type="button"
               onClick={resetFilters}
-              title="Reset all filters"
-              className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-slate-50 p-2 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              title="Reset filters"
+              className="inline-flex items-center justify-center rounded-md border border-zinc-300 px-2.5 py-1.5 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <RotateCcw className="h-4 w-4" />
             </button>
@@ -314,17 +291,18 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
         </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
           <input
             ref={searchInputRef}
             type="text"
             value={qInput}
             onChange={(e) => {
               setQInput(e.target.value);
+              setOffset(0);
               setRandomItem(null);
             }}
-            placeholder="Quick text filter (press /) — matches prompts, rubrics, and topics ignoring diacritics..."
-            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
+            placeholder="Filter by keyword... (press /)"
+            className="w-full rounded-md border border-zinc-300 bg-white py-1.5 pl-9 pr-9 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-400"
           />
           {qInput && (
             <button
@@ -334,8 +312,8 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
                 setDebouncedQ("");
                 setOffset(0);
               }}
-              aria-label="Clear text filter"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              aria-label="Clear filter"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
             >
               <X className="h-4 w-4" />
             </button>
@@ -344,31 +322,31 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
       </div>
 
       {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+        <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
           {error}
         </div>
       )}
 
       {randomItem ? (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs dark:border-indigo-900/70 dark:bg-indigo-950/40">
-            <span className="font-semibold text-indigo-900 dark:text-indigo-200">
-              Practice Mode — Random exam item (rubric hidden by default)
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+            <span className="font-medium text-zinc-900 dark:text-zinc-100">
+              Random practice item
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => void pickRandom()}
                 disabled={randomLoading}
-                className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2.5 py-1 font-medium text-white hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
               >
                 <Shuffle className="h-3.5 w-3.5" />
-                Next random
+                Next
               </button>
               <button
                 type="button"
                 onClick={() => setRandomItem(null)}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2.5 py-1 font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Back to list
@@ -384,27 +362,19 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
         </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600 dark:text-slate-400">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <div className="flex items-center gap-3">
               <span>
-                Showing{" "}
-                <strong className="text-slate-900 dark:text-slate-100">
-                  {items.length}
-                </strong>{" "}
-                of{" "}
-                <strong className="text-slate-900 dark:text-slate-100">
-                  {total.toLocaleString("en-US")}
-                </strong>{" "}
-                items
+                {total.toLocaleString("en-US")} items
               </span>
               {items.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setAllRubricsOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="inline-flex items-center gap-1 hover:text-zinc-900 dark:hover:text-zinc-100"
                 >
                   <ChevronsUpDown className="h-3.5 w-3.5" />
-                  {allRubricsOpen ? "Collapse all rubrics" : "Expand all rubrics"}
+                  {allRubricsOpen ? "Collapse rubrics" : "Expand rubrics"}
                 </button>
               )}
             </div>
@@ -414,19 +384,19 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
                 type="button"
                 disabled={offset === 0 || loading}
                 onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
-                Previous
+                Prev
               </button>
-              <span className="text-xs font-medium">
-                Page {currentPage} / {totalPages}
+              <span className="font-mono">
+                {currentPage}/{totalPages}
               </span>
               <button
                 type="button"
                 disabled={offset + PAGE_SIZE >= total || loading}
                 onClick={() => setOffset((o) => o + PAGE_SIZE)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-md border border-zinc-300 px-2 py-1 text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 Next
                 <ChevronRight className="h-3.5 w-3.5" />
@@ -435,15 +405,15 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
           </div>
 
           {loading ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-              Loading items...
+            <div className="py-12 text-center text-sm text-zinc-500">
+              Loading...
             </div>
           ) : items.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+            <div className="rounded-lg border border-zinc-200 bg-white p-8 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
               No items match the selected filters.
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {items.map((item) => (
                 <ItemCard
                   key={item.id}

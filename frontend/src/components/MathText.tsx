@@ -6,11 +6,6 @@ interface Segment {
   content: string;
 }
 
-/**
- * Splits text into plain text and KaTeX math segments.
- * Supports explicit LaTeX delimiters ($$...$$, $...$, \[...\], \(...\))
- * and inline PDF-extracted superscript/subscript formulas like `5^{3x}`, `H_2O`, `x^2`.
- */
 function parseMathSegments(input: string): Segment[] {
   const segments: Segment[] = [];
   const pattern =
@@ -29,7 +24,6 @@ function parseMathSegments(input: string): Segment[] {
       segments.push({ kind: "inline", content: match[3] ?? match[4] });
     } else if (match[5] !== undefined) {
       const token = match[5];
-      // Leave snake_case code identifiers & slugs (e.g. nr_cif, bac_2024_...) as plain text
       if (/^[a-z]{2,}_[a-z0-9_]{2,}$/i.test(token)) {
         segments.push({ kind: "text", content: token });
       } else {
@@ -52,12 +46,21 @@ function normalizeForMatch(text: string): string {
     .toLowerCase();
 }
 
+const STOPWORDS = new Set([
+  "de", "la", "pe", "in", "cu", "si", "sa", "se", "un", "ce", "nu", "ca", "din",
+  "sau", "dar", "mai", "tot", "lor", "lui", "are", "mi", "ti", "ne", "va",
+  "of", "to", "is", "at", "by", "or", "an", "as", "on", "it", "be", "the", "and",
+  "for", "how", "you", "what",
+]);
+
 function extractQueryTerms(query?: string): string[] {
   if (!query) return [];
   const seen = new Set<string>();
-  for (const raw of query.trim().split(/[\s,.;:!?()[\]{}"'„”«»]+/)) {
+  for (const raw of query.trim().split(/[\s,.;:!?()[\]{}"'„”«»\-–—/]+/)) {
     const norm = normalizeForMatch(raw);
-    if (norm.length >= 2) seen.add(norm);
+    if (norm.length >= 3 && !STOPWORDS.has(norm)) {
+      seen.add(norm);
+    }
   }
   return [...seen].sort((a, b) => b.length - a.length);
 }
@@ -80,7 +83,7 @@ function stripDiacriticsWithMap(text: string): {
   return { clean, origStarts };
 }
 
-function highlightTextSegment(text: string, terms: string[]): ReactNode {
+function highlightPlain(text: string, terms: string[]): ReactNode {
   if (terms.length === 0 || !text) return text;
 
   const { clean, origStarts } = stripDiacriticsWithMap(text);
@@ -96,7 +99,7 @@ function highlightTextSegment(text: string, terms: string[]): ReactNode {
       const origEnd =
         endClean < origStarts.length ? origStarts[endClean] : text.length;
       ranges.push([origStart, origEnd]);
-      from = idx + term.length;
+      from = endClean;
     }
   }
 
@@ -124,7 +127,7 @@ function highlightTextSegment(text: string, terms: string[]): ReactNode {
     nodes.push(
       <mark
         key={`m-${i}`}
-        className="rounded-xs bg-amber-200/90 px-0.5 text-slate-900 dark:bg-amber-400/30 dark:text-amber-100"
+        className="rounded-xs bg-amber-200/80 px-0.5 text-zinc-900 dark:bg-amber-400/25 dark:text-amber-100"
       >
         {text.slice(start, end)}
       </mark>
@@ -133,6 +136,51 @@ function highlightTextSegment(text: string, terms: string[]): ReactNode {
   }
   if (cursor < text.length) {
     nodes.push(<Fragment key="t-end">{text.slice(cursor)}</Fragment>);
+  }
+  return nodes;
+}
+
+function renderFormattedText(text: string, terms: string[]): ReactNode {
+  const inlinePattern = /\*\*([^*\n]+?)\*\*|`([^`\n]+?)`/g;
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  let key = 0;
+
+  for (const match of text.matchAll(inlinePattern)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) {
+      nodes.push(
+        <Fragment key={key++}>
+          {highlightPlain(text.slice(lastIndex, start), terms)}
+        </Fragment>
+      );
+    }
+    if (match[1] !== undefined) {
+      nodes.push(
+        <strong key={key++} className="font-semibold text-zinc-950 dark:text-white">
+          {highlightPlain(match[1], terms)}
+        </strong>
+      );
+    } else if (match[2] !== undefined) {
+      nodes.push(
+        <code
+          key={key++}
+          className="rounded bg-zinc-100 px-1 py-0.5 font-mono text-[0.88em] text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200"
+        >
+          {match[2]}
+        </code>
+      );
+    }
+    lastIndex = start + match[0].length;
+  }
+
+  if (lastIndex === 0) return highlightPlain(text, terms);
+  if (lastIndex < text.length) {
+    nodes.push(
+      <Fragment key={key++}>
+        {highlightPlain(text.slice(lastIndex), terms)}
+      </Fragment>
+    );
   }
   return nodes;
 }
@@ -167,7 +215,7 @@ export function MathText({
       {segments.map((seg, idx) => {
         if (seg.kind === "text") {
           return (
-            <span key={idx}>{highlightTextSegment(seg.content, terms)}</span>
+            <span key={idx}>{renderFormattedText(seg.content, terms)}</span>
           );
         }
         const html = renderKatex(seg.content, seg.kind === "display");
