@@ -38,7 +38,7 @@ def main() -> None:
         "--backend",
         choices=["auto", "tfidf", "dense"],
         default="auto",
-        help="Embedding backend: 'auto' (dense if installed, else tfidf), 'tfidf', or 'dense'",
+        help="Embedding backend: 'auto' (respects ROBAC_EMBEDDING_BACKEND, else dense if installed, else tfidf), 'tfidf', or 'dense'",
     )
     parser.add_argument(
         "--model",

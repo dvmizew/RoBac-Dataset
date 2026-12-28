@@ -99,12 +99,14 @@ class SearchHit:
 class _TfidfEncoder:
     """Deterministic word + char_wb TF-IDF encoder with Romanian accent folding."""
 
-    def __init__(self) -> None:
+    def __init__(self, min_df: int = 1) -> None:
         self.word_vec = TfidfVectorizer(
             strip_accents="unicode",
             lowercase=True,
             ngram_range=(1, 2),
             sublinear_tf=True,
+            min_df=min_df,
+            max_features=50_000,
             token_pattern=r"(?u)\b\w[\w+]*\b",
         )
         self.char_vec = TfidfVectorizer(
@@ -113,7 +115,8 @@ class _TfidfEncoder:
             analyzer="char_wb",
             ngram_range=(3, 5),
             sublinear_tf=True,
-            max_features=40_000,
+            min_df=min_df,
+            max_features=30_000,
         )
 
     def fit_transform(self, docs: list[str]) -> csr_matrix:
@@ -203,7 +206,7 @@ class RoBacVectorIndex:
                 dense_model=encoder,
             )
 
-        tfidf_encoder = _TfidfEncoder()
+        tfidf_encoder = _TfidfEncoder(min_df=2 if len(docs) >= 20 else 1)
         tfidf_matrix = tfidf_encoder.fit_transform(docs)
         return cls(
             items=items,
@@ -249,8 +252,11 @@ class RoBacVectorIndex:
                 ],
             )
 
+            docs_to_save = (
+                self.docs if len(self.docs) == len(self.items) else [item_to_document(it) for it in self.items]
+            )
             item_rows = []
-            for idx, (item, doc) in enumerate(zip(self.items, self.docs, strict=True)):
+            for idx, (item, doc) in enumerate(zip(self.items, docs_to_save, strict=True)):
                 vec_blob: bytes | None = None
                 if self.backend == "dense" and self._dense_matrix is not None:
                     vec_blob = np.ascontiguousarray(
@@ -304,7 +310,7 @@ class RoBacVectorIndex:
             )
             return cls(
                 items=items,
-                docs=docs,
+                docs=[],
                 backend="dense",
                 model_name=model_name,
                 dense_matrix=dense_matrix,
@@ -316,11 +322,11 @@ class RoBacVectorIndex:
                 "using TF-IDF fallback at runtime."
             )
 
-        tfidf_encoder = _TfidfEncoder()
+        tfidf_encoder = _TfidfEncoder(min_df=2 if len(docs) >= 20 else 1)
         tfidf_matrix = tfidf_encoder.fit_transform(docs)
         return cls(
             items=items,
-            docs=docs,
+            docs=[],
             backend="tfidf",
             model_name="tfidf-word-char-unicode",
             tfidf_encoder=tfidf_encoder,
@@ -392,8 +398,10 @@ class RoBacVectorIndex:
 
         hits: list[SearchHit] = []
         for pos in order:
-            item_idx = candidate_indices[int(pos)]
             raw_score = float(candidate_scores[int(pos)])
+            if raw_score <= 0.0:
+                continue
+            item_idx = candidate_indices[int(pos)]
             clamped = round(max(0.0, min(1.0, raw_score)), 4)
             hits.append(SearchHit(item=self.items[item_idx], score=clamped))
         return hits
