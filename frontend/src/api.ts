@@ -1,5 +1,6 @@
 import type {
   AskResponse,
+  BacItem,
   HealthResponse,
   ItemsResponse,
   SearchResponse,
@@ -45,11 +46,12 @@ export interface ItemFilters {
   year?: number;
   session?: string;
   has_rubric?: boolean;
+  q?: string;
   limit?: number;
   offset?: number;
 }
 
-export function fetchItems(filters: ItemFilters): Promise<ItemsResponse> {
+function buildItemParams(filters: ItemFilters): string {
   const params = new URLSearchParams();
   if (filters.subject) params.set("subject", filters.subject);
   if (filters.year !== undefined) params.set("year", String(filters.year));
@@ -57,10 +59,22 @@ export function fetchItems(filters: ItemFilters): Promise<ItemsResponse> {
   if (filters.has_rubric !== undefined) {
     params.set("has_rubric", String(filters.has_rubric));
   }
+  if (filters.q) params.set("q", filters.q);
   if (filters.limit !== undefined) params.set("limit", String(filters.limit));
   if (filters.offset !== undefined) params.set("offset", String(filters.offset));
-  const qs = params.toString();
+  return params.toString();
+}
+
+export function fetchItems(filters: ItemFilters): Promise<ItemsResponse> {
+  const qs = buildItemParams(filters);
   return request<ItemsResponse>(`/items${qs ? `?${qs}` : ""}`);
+}
+
+export function fetchRandomItem(
+  filters: Omit<ItemFilters, "limit" | "offset">
+): Promise<BacItem> {
+  const qs = buildItemParams(filters);
+  return request<BacItem>(`/items/random${qs ? `?${qs}` : ""}`);
 }
 
 export function searchItems(payload: {
