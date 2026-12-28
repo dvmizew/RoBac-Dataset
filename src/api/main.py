@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import os
+import random
+import unicodedata
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -17,11 +20,14 @@ from pydantic import BaseModel, Field
 from src.models import BacItem, load_jsonl
 from src.rag.index import (
     DEFAULT_INDEX_PATH,
+    REPO_ROOT,
     RoBacVectorIndex,
     SearchHit,
     default_data_path,
 )
 from src.stats import compute_statistics
+
+load_dotenv(REPO_ROOT / ".env", override=False)
 
 logger = logging.getLogger("RoBac.API")
 
@@ -125,6 +131,42 @@ class AppState:
     index: RoBacVectorIndex
     dataset_path: str
     stats_cache: dict[str, Any]
+
+
+def _fold_text(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
+def _filter_items(
+    items: list[BacItem],
+    subject: str | None = None,
+    year: int | None = None,
+    session: str | None = None,
+    has_rubric: bool | None = None,
+    q: str | None = None,
+) -> list[BacItem]:
+    filtered = items
+    if subject:
+        subj_norm = subject.strip().lower()
+        filtered = [it for it in filtered if str(it.materie).lower() == subj_norm]
+    if year is not None:
+        filtered = [it for it in filtered if it.an == year]
+    if session:
+        sess_norm = session.strip().lower()
+        filtered = [it for it in filtered if str(it.sesiune).lower() == sess_norm]
+    if has_rubric is not None:
+        filtered = [it for it in filtered if bool(it.barem_text) == has_rubric]
+    if q and q.strip():
+        needle = _fold_text(q.strip())
+        filtered = [
+            it
+            for it in filtered
+            if needle in _fold_text(it.cerinta_text)
+            or (it.barem_text is not None and needle in _fold_text(it.barem_text))
+            or needle in _fold_text(it.topic_curricular)
+        ]
+    return filtered
 
 
 def _detect_llm_provider() -> str:
@@ -347,25 +389,54 @@ def create_app(
         has_rubric: bool | None = Query(
             default=None, description="Filter by presence of official rubric (barem_text)"
         ),
+        q: str | None = Query(
+            default=None,
+            max_length=200,
+            description="Case- and diacritic-insensitive substring filter over prompt, rubric, and topic",
+        ),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> ItemsResponse:
         st = _state(request)
-        filtered = st.items
-        if subject:
-            subj_norm = subject.strip().lower()
-            filtered = [it for it in filtered if str(it.materie).lower() == subj_norm]
-        if year is not None:
-            filtered = [it for it in filtered if it.an == year]
-        if session:
-            sess_norm = session.strip().lower()
-            filtered = [it for it in filtered if str(it.sesiune).lower() == sess_norm]
-        if has_rubric is not None:
-            filtered = [it for it in filtered if bool(it.barem_text) == has_rubric]
-
+        filtered = _filter_items(
+            st.items,
+            subject=subject,
+            year=year,
+            session=session,
+            has_rubric=has_rubric,
+            q=q,
+        )
         total = len(filtered)
         page = filtered[offset : offset + limit]
         return ItemsResponse(total=total, limit=limit, offset=offset, items=page)
+
+    @application.get("/items/random", response_model=BacItem, tags=["items"])
+    def get_random_item(
+        request: Request,
+        subject: str | None = Query(default=None, description="Filter by discipline (materie)"),
+        year: int | None = Query(default=None, ge=1880, le=2030, description="Filter by exam year"),
+        session: str | None = Query(default=None, description="Filter by exam session (sesiune)"),
+        has_rubric: bool | None = Query(
+            default=None, description="Filter by presence of official rubric (barem_text)"
+        ),
+        q: str | None = Query(
+            default=None,
+            max_length=200,
+            description="Case- and diacritic-insensitive substring filter",
+        ),
+    ) -> BacItem:
+        st = _state(request)
+        filtered = _filter_items(
+            st.items,
+            subject=subject,
+            year=year,
+            session=session,
+            has_rubric=has_rubric,
+            q=q,
+        )
+        if not filtered:
+            raise HTTPException(status_code=404, detail="No items match the selected filters.")
+        return random.choice(filtered)
 
     @application.get("/items/{item_id}", response_model=BacItem, tags=["items"])
     def get_item(request: Request, item_id: str) -> BacItem:

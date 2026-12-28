@@ -7,10 +7,18 @@ import sys
 import time
 from pathlib import Path
 
-from src.rag.index import DEFAULT_INDEX_PATH, RoBacVectorIndex, default_data_path
+from dotenv import load_dotenv
+
+from src.rag.index import (
+    DEFAULT_INDEX_PATH,
+    REPO_ROOT,
+    RoBacVectorIndex,
+    default_data_path,
+)
 
 
 def main() -> None:
+    load_dotenv(REPO_ROOT / ".env", override=False)
     parser = argparse.ArgumentParser(
         description="Build the local SQLite vector index for RoBac-Dataset."
     )

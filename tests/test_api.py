@@ -72,6 +72,20 @@ def test_items_pagination_and_filters(client: TestClient) -> None:
     assert exact_resp.status_code == 200
     assert exact_resp.json()["total"] >= 1
 
+    # Diacritic-insensitive substring filter q
+    q_resp = client.get("/items", params={"q": "guanina"})
+    assert q_resp.status_code == 200
+    assert q_resp.json()["total"] >= 1
+
+
+def test_random_item_endpoint(client: TestClient) -> None:
+    resp = client.get("/items/random", params={"subject": "Biologie"})
+    assert resp.status_code == 200
+    assert resp.json()["materie"] == "Biologie"
+
+    empty_resp = client.get("/items/random", params={"subject": "NonexistentSubject"})
+    assert empty_resp.status_code == 404
+
 
 def test_get_item_by_id_200_and_404(client: TestClient) -> None:
     list_resp = client.get("/items", params={"limit": 1})
