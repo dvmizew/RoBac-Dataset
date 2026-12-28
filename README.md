@@ -1,6 +1,6 @@
 # RoBac-Dataset
 
-Romanian National Baccalaureate (*Bacalaureat*) exams and grading rubrics (2008-2027), extracted from official PDFs into JSONL, with a FastAPI + RAG backend and a React + TypeScript + KaTeX frontend.
+Romanian National Baccalaureate (*Bacalaureat*) exams and grading rubrics (2008–2027), extracted from official PDFs into JSONL, with a FastAPI + RAG backend and a React + TypeScript + KaTeX frontend.
 
 - **Team:** Radu Daniel-Dumitru, Godeanu Victor, Iorga Iustin-Nicolae, Petcu Andreea-Elena
 - **Docs:** [`docs/data-proposal.md`](docs/data-proposal.md), [`docs/Dataset Datasheet.docx`](docs/Dataset%20Datasheet.docx)
@@ -9,9 +9,9 @@ Romanian National Baccalaureate (*Bacalaureat*) exams and grading rubrics (2008-
 
 | File | Items | Coverage | Rubrics |
 | :--- | ---: | :--- | :--- |
-| `data/robac_full.jsonl` | 5,548 | 2008-2027, 26 subjects | 5,357 with rubric (96.6%), 191 `null` |
+| `data/robac_full.jsonl` | 5,548 | 2008–2027, 26 subjects | 5,357 with rubric (96.6%), 191 `null` |
 | `data/sample.jsonl` | 52 | Balanced sample (2 per subject across all 26 subjects) | 52 / 52 |
-| `data/raw/` | 3,501 PDFs | 3,456 modern (2008-2027) + 45 historical Math (1895-2007) | 1,725 rubric PDFs |
+| `data/raw/` | 3,501 PDFs | 3,456 modern (2008–2027) + 45 historical Math (1895–2007) | 1,725 rubric PDFs |
 
 Subjects covered: Mathematics, Computer Science, Romanian Literature, Physics, Chemistry, Biology, History, Geography, Logic, Psychology, Economics, Sociology, Philosophy, English/French/German competency exams, plus Proba E.b mother tongues (Hungarian, German, Serbian, Slovak, Croatian, Turkish, Ukrainian, Italian), Spanish Culture, and Francophone DNL.
 
@@ -36,7 +36,7 @@ src/
     index.py               SQLite vector store (multilingual dense + deterministic TF-IDF fallback)
     build_index.py         CLI to build and persist the local vector index
   api/
-    main.py                FastAPI REST + RAG backend (/health, /items, /stats, /search, /ask)
+    main.py                FastAPI REST + RAG backend
 frontend/                  Vite + React + TypeScript + Tailwind + KaTeX UI
 tests/
   test_pipeline.py         Unit tests for models, parser, stats, and baseline
@@ -45,7 +45,7 @@ tests/
 
 ## Setup
 
-Python 3.10+ and Node.js 20+ required:
+Python 3.10+ and Node.js 20+ required. Runs entirely on CPU (no dedicated GPU needed):
 
 ```bash
 git clone https://github.com/dvmizew/RoBac-Dataset.git
@@ -53,7 +53,7 @@ cd RoBac-Dataset
 
 python -m venv .venv
 source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -e .
 
 # Optional: multilingual dense embeddings for semantic search
 pip install -e ".[embeddings]"
@@ -65,33 +65,72 @@ pip install -e ".[ocr]"
 pip install -e ".[dev]"
 ```
 
-## Running Locally (FastAPI + RAG + React)
+## Quick Start (One Command)
 
-1. **Build the local vector index** (defaults to `data/robac_full.jsonl` if present, otherwise `data/sample.jsonl`):
+Run the idempotent launcher (checks `.env`, `.venv`, SQLite index freshness, and `frontend/node_modules`, skipping anything already up to date, then starts FastAPI + Vite together):
+
+```bash
+./start.sh
+```
+
+- Frontend: `http://localhost:5173` (supports light/dark theme toggle and highlighted semantic search)
+- Backend OpenAPI/Swagger: `http://127.0.0.1:8000/docs`
+- Press `Ctrl+C` to stop both servers.
+
+## Manual End-to-End Workflow (in Order)
+
+> To try the app immediately on the bundled 52-item `data/sample.jsonl`, skip directly to **Step 3**. Run **Steps 1–2** first if you want to build the full `data/robac_full.jsonl` dataset from official PDFs.
+
+### 1. Crawl Official Exam PDFs (Optional — Full Dataset)
+
+Download PDFs from `subiecte.ro` (default) or `edu.ro` / Wayback Machine into `data/raw/`:
+
+```bash
+python -m src.crawler
+# Optional alternatives:
+# python -m src.crawler --source edu-ro --years 2024 2025 --disciplines Matematica Informatica
+# python -m src.crawler --source eb-edu-ro --years 2024 2025 2026
+```
+
+### 2. Parse PDFs into JSONL (Optional — Full Dataset)
+
+Extract prompts, strip institutional headers, pair official rubrics, and write `data/robac_full.jsonl`:
+
+```bash
+python -m src.parser
+# Optional alternatives:
+# python -m src.parser --raw-dir data/raw --output data/robac_full.jsonl
+# python -m src.parser --include-historical
+```
+
+### 3. Build the Local Vector Index
+
+Defaults to `data/robac_full.jsonl` if present, otherwise `data/sample.jsonl`:
 
 ```bash
 # Uses dense multilingual embeddings if sentence-transformers is installed, else TF-IDF
 python -m src.rag.build_index
 
-# Or explicitly target sample.jsonl with deterministic TF-IDF (no model downloads)
-python -m src.rag.build_index --data data/sample.jsonl --backend tfidf
+# Or explicitly target sample.jsonl with deterministic TF-IDF (no model downloads):
+# python -m src.rag.build_index --data data/sample.jsonl --backend tfidf
 ```
 
-2. **Start the FastAPI backend** (OpenAPI/Swagger docs at `http://127.0.0.1:8000/docs`):
+### 4. Configure `.env` and Start the FastAPI + RAG Backend
+
+Copy `.env.example` to `.env` and optionally set `OPENROUTER_API_KEY` (if left empty, `POST /ask` falls back to returning retrieved items and official rubrics; on HTTP error it automatically retries once with `openrouter/free`):
 
 ```bash
+cp .env.example .env
+# Edit .env to add your OPENROUTER_API_KEY (optional)
+
 uvicorn src.api.main:app --reload
 ```
 
-Optional OpenRouter LLM configuration for `POST /ask` (if unset, `/ask` falls back to returning retrieved items and official rubrics):
+Serves REST endpoints and OpenAPI/Swagger docs at `http://127.0.0.1:8000/docs`.
 
-```bash
-export OPENROUTER_API_KEY="sk-or-..."
-# Default: nvidia/nemotron-3-ultra-550b-a55b:free (or use openrouter/free for auto-routing)
-export OPENROUTER_MODEL="nvidia/nemotron-3-ultra-550b-a55b:free"
-```
+### 5. Start the React + TypeScript Frontend
 
-3. **Start the React + TypeScript frontend** (runs on `http://localhost:5173`):
+Runs on `http://localhost:5173`:
 
 ```bash
 cd frontend
@@ -99,7 +138,21 @@ npm install
 npm run dev
 ```
 
-## Data Pipeline Usage
+## API Endpoints
+
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Service status, loaded item count, index backend, and LLM provider |
+| `GET` | `/items` | Filterable, paginated exam items (`subject`, `year`, `session`, `has_rubric`, `q`, `limit`, `offset`) |
+| `GET` | `/items/random` | Random exam item matching optional filters (`subject`, `year`, `session`, `has_rubric`, `q`) or HTTP `404` |
+| `GET` | `/items/{item_id}` | Single exam item (`BacItem`) or HTTP `404` |
+| `GET` | `/stats` | Dataset breakdown by subject, year, section, session, and rubric coverage |
+| `POST` | `/search` | Semantic search over prompts and rubrics returning top-k items with similarity scores |
+| `POST` | `/ask` | RAG endpoint returning a grounded answer with item citations (or offline retrieval + rubrics fallback) |
+
+Optional environment variables: `ROBAC_DATA_PATH`, `ROBAC_INDEX_PATH`, `ROBAC_EMBEDDING_BACKEND` (`auto` | `tfidf` | `dense`), `ROBAC_CORS_ORIGINS`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, and `VITE_API_URL` (frontend).
+
+## Python API, Stats & Baseline
 
 Load records in Python:
 
@@ -111,33 +164,27 @@ items = load_jsonl(Path("data/sample.jsonl"))
 print(items[0].materie, items[0].puncte, items[0].cerinta_text)
 ```
 
-Download PDFs (`subiecte.ro` by default, or `edu.ro` / Wayback Machine):
-
-```bash
-python -m src.crawler
-python -m src.crawler --source edu-ro --years 2024 2025 --disciplines Matematica Informatica
-python -m src.crawler --source eb-edu-ro --years 2024 2025 2026
-```
-
-Parse PDFs into JSONL:
-
-```bash
-python -m src.parser
-python -m src.parser --raw-dir data/raw --output data/robac_full.jsonl
-python -m src.parser --include-historical
-```
-
-Stats, baseline label-consistency sanity check, and tests:
+Dataset stats and baseline label-consistency sanity check:
 
 ```bash
 python -m src.stats --data data/sample.jsonl
 python -m src.baseline --data data/sample.jsonl --eval
 python -m src.baseline --data data/sample.jsonl --predict "Calculați derivata funcției f(x) = e^x + x^2."
-python -m unittest discover tests
-pytest tests/test_api.py -v
 ```
 
 `src/baseline.py` trains a lightweight TF-IDF subject classifier (`materie` from `cerinta_text`, with accent stripping and an out-of-domain check). Because exam subjects use largely disjoint domain vocabularies, its high cross-validation accuracy serves as a **label-consistency sanity check** on parsed records rather than a difficult NLP benchmark.
+
+## Tests & Lint
+
+```bash
+ruff check src tests
+python -m unittest discover -s tests -p "test_pipeline.py" -v
+ROBAC_EMBEDDING_BACKEND=tfidf pytest tests/test_api.py -v
+
+cd frontend
+npm run typecheck
+npm run build
+```
 
 ## Example Record
 
