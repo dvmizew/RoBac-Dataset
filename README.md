@@ -22,6 +22,7 @@ data/
   sample.jsonl             52-item balanced sample across all 26 subjects
   robac_full.jsonl         Full 5,548-item dataset (built by src/parser.py)
   index/                   Local SQLite vector index (built by src/rag/build_index.py)
+  eval/                    Curated 30-query retrieval benchmark (retrieval_benchmark.jsonl)
   raw/                     Raw PDFs (<Subject>/<Profile>/ or <year>/)
 docs/
   data-proposal.md         Project proposal and schema
@@ -35,6 +36,7 @@ src/
   rag/
     index.py               SQLite vector store (multilingual dense + deterministic TF-IDF fallback)
     build_index.py         CLI to build and persist the local vector index
+    eval.py                Reproducible IR benchmark CLI (Hit@K, Recall@K, MRR@K, NDCG@K, OOD AUROC)
   api/
     main.py                FastAPI REST + RAG backend
 frontend/                  Vite + React + TypeScript + Tailwind + KaTeX UI
@@ -76,7 +78,7 @@ Run the launcher: on the first run it sets up `.env`, `.venv`, the local SQLite 
 # ./start.sh --setup-only  # Run setup/sanity check without starting servers
 ```
 
-- Frontend: `http://localhost:5173` (`Explorer`, `Search`, `Ask`, and `Stats` tabs, live SSE streaming with collapsible Thinking trace, KaTeX math, diacritic-insensitive highlighting, random practice mode, Markdown/JSON export, light/dark theme, URL sync)
+- Frontend: `http://localhost:5173` (`Explorer`, `Search`, `Ask`, and `Stats` tabs, live SSE streaming with collapsible Thinking trace, rubric-based answer practice & AI grading, KaTeX math, diacritic-insensitive highlighting, random practice mode, Markdown/JSON export, light/dark theme, URL sync)
 - Backend OpenAPI/Swagger: `http://127.0.0.1:8000/docs`
 - Press `Ctrl+C` to stop all running services cleanly (including `llama service stop` to free 100% of model RAM).
 
@@ -157,6 +159,7 @@ npm run dev
 | `POST` | `/search` | Semantic search over prompts and rubrics returning top-k items with similarity scores |
 | `POST` | `/ask` | RAG endpoint returning a grounded Romanian answer, optional thinking trace, and citations (or offline fallback) |
 | `POST` | `/ask/stream` | SSE streaming RAG endpoint (`sources`, `thinking`, `answer`, `done` events) used by the React Ask tab |
+| `POST` | `/grade` | Rubric-grounded automated grading (`score`, `max_score`, `verdict`, `correct_points`, `missing_points`, `feedback`, or offline self-grade fallback) |
 
 Optional environment variables: `ROBAC_DATA_PATH`, `ROBAC_INDEX_PATH`, `ROBAC_EMBEDDING_BACKEND` (`tfidf` default in `.env.example`, or `auto` | `dense`), `ROBAC_EMBEDDING_MODEL`, `ROBAC_CORS_ORIGINS`, `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` / `LLM_MAX_PROMPT_CHARS` / `LLM_MAX_TOKENS`, `LLAMA_HF_REPO` / `LLAMA_PORT` / `LLAMA_CTX` / `LLAMA_USE_MTP` / `LLAMA_REASONING` / `LLAMA_REASONING_BUDGET`, `OPENROUTER_API_KEY` / `OPENROUTER_MODEL`, and `VITE_API_URL` (frontend).
 
@@ -181,6 +184,24 @@ python -m src.baseline --data data/sample.jsonl --predict "Calculați derivata f
 ```
 
 `src/baseline.py` trains a lightweight TF-IDF subject classifier (`materie` from `cerinta_text`, with accent stripping and an out-of-domain check). Because exam subjects use largely disjoint domain vocabularies, its high cross-validation accuracy serves as a **label-consistency sanity check** on parsed records rather than a difficult NLP benchmark.
+
+## Retrieval Evaluation
+
+Evaluate retrieval quality on the curated 30-query Romanian benchmark (`data/eval/retrieval_benchmark.jsonl` — 25 in-domain queries across 13 subjects covering paraphrased, diacritic-free, rubric-seeking, and filtered queries, plus 5 out-of-domain queries):
+
+```bash
+python -m src.rag.eval --data data/sample.jsonl --backend tfidf
+python -m src.rag.eval --data data/robac_full.jsonl --backend tfidf --show-failures 3
+# Compare TF-IDF vs dense (requires pip install -e ".[embeddings]"):
+# python -m src.rag.eval --backend all --output eval_report.json
+```
+
+Measured `tfidf-word-char-unicode` baseline (exact BEIR / `trec_eval` metrics):
+
+| Corpus | Hit@1 | Hit@5 | Hit@10 | MRR@5 | NDCG@5 | OOD AUROC | p50 Latency |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `data/sample.jsonl` (52 items) | 0.960 | 1.000 | 1.000 | 0.980 | 0.985 | 0.992 | 1.3 ms |
+| `data/robac_full.jsonl` (5,425 items) | 0.480 | 0.760 | 0.840 | 0.588 | 0.631 | 1.000 | 24.5 ms |
 
 ## Tests & Lint
 
