@@ -8,8 +8,23 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from src.api.main import _build_rag_prompt, _extract_completion_text, create_app
+from src.api.main import (
+    _build_rag_prompt,
+    _extract_completion_text,
+    _extract_relevant_window,
+    _parse_grade_json,
+    _query_terms,
+    _sanitize_citations,
+    create_app,
+)
 from src.models import load_jsonl
+from src.rag.eval import (
+    DEFAULT_BENCHMARK_PATH,
+    compute_auroc,
+    compute_query_metrics,
+    evaluate_index,
+    load_benchmark,
+)
 from src.rag.index import RoBacVectorIndex, SearchHit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -146,6 +161,19 @@ def test_rag_prompt_budget_and_completion_extraction(
     prompt = _build_rag_prompt("Test question?", hits, provider="local")
     assert len(prompt) < 4500
 
+    # Query-aware snippet window preserves late-position matches in long passages
+    long_text = ("Text de introducere despre Evul Mediu. " * 60) + "Ștefan cel Mare (1457-1504) domn al Moldovei." + (" Continuare." * 40)
+    snippet = _extract_relevant_window(long_text, 220, _query_terms("Între ce ani a domnit Ștefan cel Mare?"))
+    assert "1457-1504" in snippet
+    assert len(snippet) <= 230
+
+    # Citation sanitizer unwraps backticks and drops hallucinated IDs
+    cleaned = _sanitize_citations(
+        "Corect `[bac_ok_1]` dar nu [bac_fake_99] și [bac_ok_1; bac_fake_99].",
+        {"bac_ok_1"},
+    )
+    assert cleaned == "Corect [bac_ok_1] dar nu și [bac_ok_1]."
+
     assert (
         _extract_completion_text(
             {"choices": [{"message": {"content": None, "reasoning_content": "Fallback text"}}]}
@@ -183,3 +211,64 @@ def test_ask_stream_endpoint_offline_fallback(client: TestClient) -> None:
     assert "event: sources" in body
     assert "event: answer" in body
     assert "event: done" in body
+
+
+def test_grade_endpoint_and_parser_guardrails(client: TestClient) -> None:
+    missing = client.post("/grade", json={"item_id": "bac_9999_missing", "student_answer": "abc"})
+    assert missing.status_code == 404
+
+    item_id = "bac_2027_modele_matematica_mate-info_s1_ex2"
+    item = client.get(f"/items/{item_id}").json()
+
+    # Deterministic gate: punctuation-only -> 0 pts
+    blank = client.post("/grade", json={"item_id": item_id, "student_answer": "   ... !!!  "})
+    assert blank.status_code == 200
+    assert blank.json()["mode"] == "deterministic"
+    assert blank.json()["score"] == 0.0
+    assert blank.json()["verdict"] == "incorrect"
+
+    # Deterministic gate: verbatim copy of prompt -> 0 pts
+    copied = client.post("/grade", json={"item_id": item_id, "student_answer": item["cerinta_text"]})
+    assert copied.status_code == 200
+    assert copied.json()["mode"] == "deterministic"
+    assert copied.json()["score"] == 0.0
+
+    # Offline mode -> rubric_only self-grade fallback
+    offline = client.post("/grade", json={"item_id": item_id, "student_answer": "f(0) = t => t = 4"})
+    assert offline.status_code == 200
+    body = offline.json()
+    assert body["mode"] == "rubric_only"
+    assert body["verdict"] == "ungraded"
+    assert body["max_score"] == 5.0
+    assert "t = 4" in body["official_rubric"]
+
+    # Parser guardrails: leaked Gemma channel thought + fenced JSON + score clamping
+    raw = (
+        "<|channel>thought\nchecking...\n<channel|>\n```json\n"
+        '{"correct_points": ["t = 4"], "missing_points": [], "score": 99, "verdict": "partial", "feedback": "Corect."}\n```'
+    )
+    parsed = _parse_grade_json(raw, max_score=5.0)
+    assert parsed["score"] == 5.0
+    assert parsed["max_score"] == 5.0
+    assert parsed["verdict"] == "correct"
+    assert parsed["correct_points"] == ["t = 4"]
+
+
+def test_retrieval_eval_metrics_and_sample_benchmark() -> None:
+    # Deduplication, rank-2 MRR, and exact IDCG over ground truth
+    m = compute_query_metrics(["d0", "d1", "d1", "d2"], {"d1": 2, "d2": 1}, k_values=(1, 3))
+    assert m["hit@1"] == 0.0
+    assert m["hit@3"] == 1.0
+    assert m["recall@3"] == 1.0
+    assert m["mrr@3"] == 0.5
+    assert 0.0 < m["ndcg@3"] < 1.0
+    assert compute_auroc([0.8, 0.6], [0.2, 0.1]) == 1.0
+
+    items = load_jsonl(SAMPLE_PATH)
+    index = RoBacVectorIndex.build_from_items(items, backend="tfidf")
+    queries = load_benchmark(DEFAULT_BENCHMARK_PATH)
+    report = evaluate_index(index, queries, data_path=SAMPLE_PATH)
+    assert report["meta"]["queries"]["evaluated"] == 25
+    assert report["meta"]["queries"]["ood"] == 5
+    assert report["overall"]["mrr@5"] >= 0.85
+    assert report["ood"]["auroc"] >= 0.90
