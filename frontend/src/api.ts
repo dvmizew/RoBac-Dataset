@@ -1,6 +1,7 @@
 import type {
   AskResponse,
   BacItem,
+  GradeResponse,
   HealthResponse,
   ItemsResponse,
   SearchResponse,
@@ -172,4 +173,14 @@ export async function askQuestionStream(
     }
   }
   if (buffer.trim()) dispatchFrame(buffer.replace(/\r/g, ""));
+}
+
+export function gradeAnswer(payload: {
+  item_id: string;
+  student_answer: string;
+}): Promise<GradeResponse> {
+  return request<GradeResponse>("/grade", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }

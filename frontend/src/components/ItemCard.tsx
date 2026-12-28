@@ -5,9 +5,11 @@ import {
   Code2,
   Copy,
   FileText,
+  PenLine,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { BacItem } from "../types";
+import { KeyboardEvent, useEffect, useState } from "react";
+import { gradeAnswer } from "../api";
+import type { BacItem, GradeResponse } from "../types";
 import { MathText } from "./MathText";
 
 interface ItemCardProps {
@@ -16,6 +18,7 @@ interface ItemCardProps {
   highlighted?: boolean;
   highlightQuery?: string;
   forceRubricOpen?: boolean;
+  defaultPracticeOpen?: boolean;
   domId?: string;
 }
 
@@ -44,13 +47,47 @@ export function ItemCard({
   highlighted = false,
   highlightQuery,
   forceRubricOpen,
+  defaultPracticeOpen = false,
   domId,
 }: ItemCardProps) {
   const [rubricOpen, setRubricOpen] = useState(Boolean(forceRubricOpen));
   const [contextOpen, setContextOpen] = useState(false);
   const [jsonOpen, setJsonOpen] = useState(false);
+  const [practiceOpen, setPracticeOpen] = useState(
+    Boolean(defaultPracticeOpen && item.barem_text)
+  );
+  const [studentAnswer, setStudentAnswer] = useState("");
+  const [grading, setGrading] = useState(false);
+  const [gradeError, setGradeError] = useState<string | null>(null);
+  const [gradeResult, setGradeResult] = useState<GradeResponse | null>(null);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
+
+  const submitGrade = async () => {
+    const trimmed = studentAnswer.trim();
+    if (!trimmed || grading) return;
+    setGrading(true);
+    setGradeError(null);
+    try {
+      const res = await gradeAnswer({
+        item_id: item.id,
+        student_answer: trimmed,
+      });
+      setGradeResult(res);
+      setRubricOpen(true);
+    } catch (err) {
+      setGradeError(err instanceof Error ? err.message : "Could not grade answer");
+    } finally {
+      setGrading(false);
+    }
+  };
+
+  const onAnswerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      void submitGrade();
+    }
+  };
 
   useEffect(() => {
     if (forceRubricOpen !== undefined) {
@@ -170,7 +207,21 @@ export function ItemCard({
             )}
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-3 text-xs">
+            {item.barem_text && (
+              <button
+                type="button"
+                onClick={() => setPracticeOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 ${
+                  practiceOpen
+                    ? "font-medium text-zinc-950 dark:text-white"
+                    : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
+              >
+                <PenLine className="h-3.5 w-3.5" />
+                Practice
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void copyText(itemToMarkdown(item), setCopiedMd)}
@@ -202,6 +253,143 @@ export function ItemCard({
             </button>
           </div>
         </div>
+
+        {practiceOpen && item.barem_text && (
+          <div className="mt-3 space-y-3 rounded-md border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+              <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                Practice answer ({item.puncte}p max)
+              </span>
+              {!rubricOpen && (
+                <span>Try answering before peeking at the rubric</span>
+              )}
+            </div>
+
+            <textarea
+              rows={3}
+              value={studentAnswer}
+              onChange={(e) => setStudentAnswer(e.target.value)}
+              onKeyDown={onAnswerKeyDown}
+              placeholder="Write your solution in Romanian... (Ctrl+Enter to grade)"
+              className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-zinc-400"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void submitGrade()}
+                  disabled={grading || !studentAnswer.trim()}
+                  className="rounded-md bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200"
+                >
+                  {grading
+                    ? "Grading..."
+                    : gradeResult
+                      ? "Re-grade"
+                      : "Grade answer"}
+                </button>
+                {(studentAnswer || gradeResult) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudentAnswer("");
+                      setGradeResult(null);
+                      setGradeError(null);
+                    }}
+                    className="rounded-md border border-zinc-300 px-2.5 py-1.5 text-xs text-zinc-600 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {gradeResult && (
+                <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                  {gradeResult.mode === "llm"
+                    ? `AI estimate (${gradeResult.provider}) based on official rubric`
+                    : gradeResult.mode === "deterministic"
+                      ? "Deterministic check"
+                      : "Offline self-grade"}
+                </span>
+              )}
+            </div>
+
+            {gradeError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                {gradeError}
+              </div>
+            )}
+
+            {gradeResult && (
+              <div className="space-y-2.5 rounded-md border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-baseline gap-2">
+                    <span className="font-mono text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                      {gradeResult.verdict === "ungraded"
+                        ? "Self-grade"
+                        : `${gradeResult.score} / ${gradeResult.max_score}p`}
+                    </span>
+                    <span
+                      className={`text-xs font-medium ${
+                        gradeResult.verdict === "correct"
+                          ? "text-emerald-700 dark:text-emerald-400"
+                          : gradeResult.verdict === "partial"
+                            ? "text-amber-700 dark:text-amber-400"
+                            : gradeResult.verdict === "incorrect"
+                              ? "text-red-700 dark:text-red-400"
+                              : "text-zinc-500 dark:text-zinc-400"
+                      }`}
+                    >
+                      {gradeResult.verdict === "correct"
+                        ? "Full credit"
+                        : gradeResult.verdict === "partial"
+                          ? "Partial credit"
+                          : gradeResult.verdict === "incorrect"
+                            ? "Needs work"
+                            : "Compare with rubric"}
+                    </span>
+                  </div>
+                </div>
+
+                {gradeResult.verdict !== "ungraded" && gradeResult.max_score > 0 && (
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-zinc-900 transition-all dark:bg-zinc-200"
+                      style={{
+                        width: `${Math.min(100, Math.round((gradeResult.score / gradeResult.max_score) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                )}
+
+                <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+                  <MathText text={gradeResult.feedback} />
+                </p>
+
+                {gradeResult.correct_points.length > 0 && (
+                  <ul className="space-y-1 text-xs text-emerald-800 dark:text-emerald-300">
+                    {gradeResult.correct_points.map((pt, i) => (
+                      <li key={i} className="flex gap-1.5">
+                        <span>✓</span>
+                        <span>{pt}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {gradeResult.missing_points.length > 0 && (
+                  <ul className="space-y-1 text-xs text-amber-800 dark:text-amber-300">
+                    {gradeResult.missing_points.map((pt, i) => (
+                      <li key={i} className="flex gap-1.5">
+                        <span>•</span>
+                        <span>{pt}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {rubricOpen && item.barem_text && (
           <div className="mt-3 border-l-2 border-emerald-600/70 pl-4 text-sm text-zinc-800 dark:border-emerald-500/60 dark:text-zinc-200">

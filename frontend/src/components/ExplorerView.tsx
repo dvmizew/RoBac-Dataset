@@ -357,6 +357,7 @@ export function ExplorerView({ stats, initialFilter }: ExplorerViewProps) {
           <ItemCard
             key={randomItem.id}
             item={randomItem}
+            defaultPracticeOpen
             highlightQuery={debouncedQ.trim() || undefined}
           />
         </div>

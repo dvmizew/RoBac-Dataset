@@ -83,3 +83,16 @@ export interface AskResponse {
   citations: Citation[];
   sources: SearchResultItem[];
 }
+
+export interface GradeResponse {
+  item_id: string;
+  mode: "llm" | "deterministic" | "rubric_only";
+  provider: string;
+  score: number;
+  max_score: number;
+  verdict: "correct" | "partial" | "incorrect" | "ungraded";
+  correct_points: string[];
+  missing_points: string[];
+  feedback: string;
+  official_rubric: string;
+}
